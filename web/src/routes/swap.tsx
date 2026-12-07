@@ -1,14 +1,17 @@
-import { createFileRoute, Link } from "@tanstack/react-router";
-import { useEffect, useMemo, useState } from "react";
+import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { formatEther, parseEther } from "viem";
 import { POOL_FEE, erc20Abi, giwaChain } from "@/lib/chimi/chain";
 import { publicClient } from "@/lib/chimi/client";
 import { amountText, compactUsd, ethText } from "@/lib/chimi/format";
-import { SUPPLY, useEthUsd } from "@/lib/chimi/live";
+import { SUPPLY, coinStats, useEthUsd, useSwaps } from "@/lib/chimi/live";
 import { estimatedOut, feeLabel, short, wethPerToken, type Coin } from "@/lib/chimi/market";
+import { useRecentCoins } from "@/lib/chimi/recent-coins";
+import { GAS_RESERVE, PERCENTS, popularCoins, shareOf } from "@/lib/chimi/swap-rules";
 import { useTokenImages } from "@/lib/chimi/token-image";
-import { IconArrowDown, IconChevronDown, IconChevronRight, IconSearch, IconSliders } from "@/components/chimi/icons";
+import { IconArrowDown, IconChevronDown, IconExternal, IconSearch, IconSliders } from "@/components/chimi/icons";
 import { useChimi } from "@/components/chimi/provider";
+import { CoinPanel, PopularCoins, RecentCoins, SealOrbit, TradeHead } from "@/components/chimi/swap-side";
 import { toast } from "@/components/chimi/toast";
 import { EthLogo, TokenLogo } from "@/components/chimi/token-logo";
 import { Modal, Note } from "@/components/chimi/ui";
@@ -16,16 +19,21 @@ import { NETWORK } from "@/lib/chimi/network";
 import { pageMeta } from "@/lib/chimi/share-rules";
 
 export const Route = createFileRoute("/swap")({
+  // ?coin=<address> opens the ticket on that coin (a pick on this page writes it, so a reload keeps it).
+  validateSearch: (search: Record<string, unknown>): { coin?: string } => ({
+    coin: typeof search.coin === "string" && /^0x[0-9a-fA-F]{40}$/.test(search.coin) ? search.coin.toLowerCase() : undefined,
+  }),
   head: () => ({ meta: pageMeta("swap", NETWORK.name, NETWORK.l1?.name) }),
   component: SwapPage,
 });
 
 const SLIPPAGE = [100, 200, 500];
-const GAS_RESERVE = 200_000_000_000_000n;
 
 function SwapPage() {
   const { coins, account, connect, trade, live, loading } = useChimi();
-  const [token, setToken] = useState("");
+  const search = Route.useSearch();
+  const navigate = useNavigate();
+  const token = search.coin ?? "";
   const [payEth, setPayEth] = useState(true);
   const [amount, setAmount] = useState("");
   const [slippageBps, setSlippageBps] = useState(200);
@@ -39,18 +47,32 @@ function SwapPage() {
   const [kind, setKind] = useState<"" | "bad" | "good">("");
   const [busy, setBusy] = useState(false);
   const [reload, setReload] = useState(0);
+  const [recent, addRecent] = useRecentCoins();
+  const ticketRef = useRef<HTMLDivElement>(null);
 
-  const coin = useMemo(() => coins.find((c) => c.token.toLowerCase() === token.toLowerCase()) ?? coins[0], [coins, token]);
+  const coin = useMemo(() => (token ? coins.find((c) => c.token.toLowerCase() === token) : undefined), [coins, token]);
+
+  // The day's trades for every pool, for the coin panel and the popular list (shared with the board, so often read).
+  const fromChain = useMemo(() => coins.filter((c) => !c.preview), [coins]);
+  const { byPool } = useSwaps(fromChain, { live: true });
+  const stats = useMemo(() => {
+    const out: Record<string, ReturnType<typeof coinStats>> = {};
+    for (const c of fromChain) out[c.token.toLowerCase()] = coinStats(c, byPool[c.pool.toLowerCase()]);
+    return out;
+  }, [fromChain, byPool]);
+  const popular = useMemo(() => popularCoins(fromChain, stats, 5), [fromChain, stats]);
+  const byToken = useMemo(() => new Map(coins.map((c) => [c.token.toLowerCase(), c])), [coins]);
+  const recentCoins = useMemo(() => recent.map((t) => byToken.get(t)).filter((c): c is Coin => !!c), [recent, byToken]);
 
   useEffect(() => {
-    if (!account || !coin || coin.preview) {
+    if (!account) {
       setPayBal(undefined);
       setRecvBal(undefined);
       return;
     }
     let cancel = false;
     const eth = publicClient.getBalance({ address: account });
-    const tok = publicClient.readContract({ address: coin.token, abi: erc20Abi, functionName: "balanceOf", args: [account] });
+    const tok = coin && !coin.preview ? publicClient.readContract({ address: coin.token, abi: erc20Abi, functionName: "balanceOf", args: [account] }) : Promise.resolve(undefined);
     void Promise.all([eth, tok])
       .then(([e, t]) => {
         if (cancel) return;
@@ -80,8 +102,22 @@ function SwapPage() {
   const recvUsd = usdOf(quote, !payEth);
   const lacking = !!account && payBal !== undefined && parsed > payBal;
 
+  function pick(next: Coin, { buy = false, scroll = false } = {}) {
+    void navigate({ to: "/swap", search: { coin: next.token.toLowerCase() }, replace: true });
+    addRecent(next.token);
+    if (buy) setPayEth(true);
+    setAmount("");
+    setNote("");
+    // On a phone the lists sit under the ticket: bring the ticket back into view.
+    if (scroll && ticketRef.current && ticketRef.current.getBoundingClientRect().top < 0) ticketRef.current.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+
   async function submit() {
-    if (!coin || !tradable) return;
+    if (!coin) {
+      setPicker(true);
+      return;
+    }
+    if (!tradable) return;
     if (!amount.trim() || badAmount || parsed === 0n) {
       setKind("bad");
       setNote("Enter an amount.");
@@ -119,118 +155,159 @@ function SwapPage() {
     }
   }
 
-  const paySymbol = payEth ? "ETH" : (coin?.symbol ?? "Select");
-  const recvSymbol = payEth ? (coin?.symbol ?? "Select") : "ETH";
   const coinImage = coin ? images[coin.token.toLowerCase()] : undefined;
+  const coinSide = { symbol: coin?.symbol, image: coinImage, onPick: coins.length > 0 ? () => setPicker(true) : undefined };
   const flip = () => {
     setPayEth((v) => !v);
     setAmount("");
     setNote("");
   };
-  const max = () => {
+  const percent = (p: number) => {
     if (payBal === undefined) return;
-    setAmount(formatEther(payEth ? (payBal > GAS_RESERVE ? payBal - GAS_RESERVE : 0n) : payBal));
+    const wei = shareOf(payBal, p, payEth ? GAS_RESERVE : 0n);
+    setAmount(wei === 0n ? "" : formatEther(wei));
   };
+  const paySymbol = payEth ? "ETH" : (coin?.symbol ?? "");
+  const ready = !!coin && tradable && !!account && parsed > 0n && !badAmount && !lacking;
+  const label = loading
+    ? "Loading coins…"
+    : busy
+      ? "Swapping…"
+      : !coin
+        ? coins.length === 0
+          ? "No coins yet"
+          : "Select a coin"
+        : !tradable
+          ? "Preview coin"
+          : !account
+            ? "Connect wallet"
+            : parsed === 0n || badAmount
+              ? "Enter an amount"
+              : lacking
+                ? `Not enough ${paySymbol}`
+                : payEth
+                  ? `Buy ${coin.symbol}`
+                  : `Sell ${coin.symbol}`;
 
   return (
-    <main className="page flex flex-col items-center pt-8 pb-20 sm:pt-12">
-      <div className="w-full max-w-[480px]">
-        <div className="flex items-end justify-between gap-3 px-1">
-          <div>
-            <p className="eyebrow">{loading || live ? NETWORK.name : "Preview"}</p>
-            <h1 className="mt-2 text-[34px] leading-none font-semibold tracking-[-0.03em] sm:text-[40px]">Swap</h1>
-          </div>
-          <button type="button" aria-expanded={settings} onClick={() => setSettings((v) => !v)} className={`btn btn-secondary gap-1.5 px-3 ${settings ? "border-edge bg-raise2" : ""}`}>
-            <IconSliders size={16} />
-            <span className="num text-[13px]">{slippageBps / 100}% slippage</span>
-          </button>
-        </div>
+    <main className="page pt-6 pb-20 sm:pt-8">
+      <div className="mx-auto w-full max-w-[1120px]">
+        <TradeHead title="Swap" art={<SealOrbit />}>
+          Trade any coin on {NETWORK.name}, straight from its locked pool.
+        </TradeHead>
 
-        <div className="card relative mt-5 p-2.5 shadow-[0_40px_80px_-40px_rgba(0,0,0,.9)]">
-          <div className="pointer-events-none absolute -top-20 left-1/2 -z-10 h-[220px] w-[380px] -translate-x-1/2 rounded-full bg-[radial-gradient(closest-side,rgba(212,67,43,.16),transparent)]" />
-          {settings ? (
-            <div className="mb-2 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-line bg-bg px-4 py-3">
-              <span className="text-sm text-muted">Max slippage</span>
-              <div className="flex gap-1.5">
-                {SLIPPAGE.map((bps) => (
-                  <button
-                    key={bps}
-                    type="button"
-                    aria-pressed={slippageBps === bps}
-                    onClick={() => setSlippageBps(bps)}
-                    className={`num h-8 rounded-lg border px-3 text-[13px] font-medium ${slippageBps === bps ? "border-fg bg-fg text-bg" : "border-line text-muted hover:text-fg"}`}
-                  >
-                    {bps / 100}%
-                  </button>
-                ))}
+        <div className="mt-8 grid grid-cols-[minmax(0,1fr)] items-start gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,25rem)] lg:gap-8">
+          <div ref={ticketRef} className="trade-arrive scroll-mt-24">
+            <div className="relative flex flex-col gap-1.5">
+              <div className={`swap-leg ${lacking ? "swap-leg-bad" : ""}`}>
+                <div className="flex items-center justify-between gap-3">
+                  <span className="text-[14px] text-muted">You pay</span>
+                  <div className="relative">
+                    <button type="button" aria-expanded={settings} onClick={() => setSettings((v) => !v)} className={`swap-slip ${settings ? "swap-slip-on" : ""}`}>
+                      <IconSliders size={14} />
+                      Slippage <span className="num text-fg">{slippageBps / 100}%</span>
+                    </button>
+                    {settings ? (
+                      <div className="swap-slip-menu" role="group" aria-label="Max slippage">
+                        {SLIPPAGE.map((bps) => (
+                          <button
+                            key={bps}
+                            type="button"
+                            aria-pressed={slippageBps === bps}
+                            onClick={() => {
+                              setSlippageBps(bps);
+                              setSettings(false);
+                            }}
+                            className={`num h-8 rounded-lg px-3 text-[13px] font-medium ${slippageBps === bps ? "bg-fg text-bg" : "text-muted hover:bg-raise2 hover:text-fg"}`}
+                          >
+                            {bps / 100}%
+                          </button>
+                        ))}
+                      </div>
+                    ) : null}
+                  </div>
+                </div>
+                <div className="mt-3 flex items-center gap-3">
+                  <input
+                    inputMode="decimal"
+                    value={amount}
+                    placeholder="0"
+                    aria-label="Amount to pay"
+                    autoComplete="off"
+                    onChange={(e) => setAmount(e.target.value.replace(",", "."))}
+                    className="swap-amount num w-0 min-w-0 flex-1 bg-transparent outline-none placeholder:text-faint"
+                  />
+                  <Chip eth={payEth} {...coinSide} />
+                </div>
+                <p className="num mt-1 h-[18px] text-[13px] text-muted">{payUsd ?? ""}</p>
+                <div className="mt-3 flex items-center justify-between gap-3">
+                  <span className="num text-[13px] text-muted">{payBal === undefined ? "" : `Balance ${amountText(payBal)}`}</span>
+                  <div className="flex gap-1.5">
+                    {PERCENTS.map(([p, text]) => (
+                      <button key={p} type="button" disabled={payBal === undefined} onClick={() => percent(p)} className="swap-pct">
+                        {text}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              <button type="button" aria-label="Flip direction" onClick={flip} className="swap-flip">
+                <IconArrowDown size={17} />
+              </button>
+
+              <div className="swap-leg swap-leg-out">
+                <span className="text-[14px] text-muted">You receive</span>
+                <div className="mt-3 flex items-center gap-3">
+                  <span className={`swap-amount num min-w-0 flex-1 truncate ${quote === 0n ? "text-faint" : ""}`}>{quote === 0n ? "0" : amountText(quote, 6)}</span>
+                  <Chip eth={!payEth} {...coinSide} />
+                </div>
+                <p className="num mt-1 h-[18px] text-[13px] text-muted">{recvUsd ?? ""}</p>
+                <div className="mt-3 flex items-center justify-between gap-3 text-[13px] text-muted">
+                  <span className="num">{recvBal === undefined ? "" : `Balance ${amountText(recvBal)}`}</span>
+                  <span>Same wallet</span>
+                </div>
               </div>
             </div>
-          ) : null}
 
-          <div className="relative flex flex-col gap-1">
-            <Field
-              label="You pay"
-              balance={payBal}
-              value={amount}
-              onChange={setAmount}
-              symbol={paySymbol}
-              eth={payEth}
-              image={payEth ? undefined : coinImage}
-              onPick={!payEth && coins.length > 0 ? () => setPicker(true) : undefined}
-              onMax={payBal !== undefined ? max : undefined}
-              usd={payUsd}
-              bad={lacking}
-            />
-            <button
-              type="button"
-              aria-label="Flip direction"
-              onClick={flip}
-              className="absolute top-1/2 left-1/2 z-10 grid size-10 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-xl border-[3px] border-chip bg-raise2 text-fg transition-transform duration-200 hover:rotate-180"
-            >
-              <IconArrowDown size={16} />
+            {coin ? (
+              <div key={coin.token} className="trade-arrive mt-3 flex flex-wrap items-center gap-x-3 gap-y-1.5 px-1 text-[13px]">
+                <span className="swap-check">Check the address</span>
+                <a href={`${giwaChain.blockExplorers.default.url}/token/${coin.token}`} target="_blank" rel="noopener noreferrer" className="num inline-flex items-center gap-1 text-muted hover:text-fg">
+                  Chimi coin · {coin.token.slice(0, 6)}…{coin.token.slice(-4)}
+                  <IconExternal size={11} />
+                </a>
+              </div>
+            ) : null}
+
+            <button type="button" disabled={busy || (!!coin && (!tradable || lacking))} onClick={() => void submit()} className={`btn btn-xl mt-3 w-full ${ready || (!!coin && !account) ? "btn-primary" : "btn-secondary"}`}>
+              {busy ? <span className="spinner" aria-hidden /> : null}
+              {label}
             </button>
-            <Field
-              label="You receive"
-              balance={recvBal}
-              value={quote === 0n ? "0" : amountText(quote, 6)}
-              symbol={recvSymbol}
-              eth={!payEth}
-              image={payEth ? coinImage : undefined}
-              onPick={payEth && coins.length > 0 ? () => setPicker(true) : undefined}
-              readOnly
-              dim={quote === 0n}
-              usd={recvUsd}
-            />
+            <Note kind={kind} className="mt-2.5 text-center">
+              {note}
+            </Note>
+
+            {coin && quote > 0n ? (
+              <dl className="trade-arrive mt-3 space-y-2.5 px-2 text-[13px]">
+                <Row label="Rate" value={`1 ${coin.symbol} = ${priceEth > 0 ? ethText(priceEth) : "0"} ETH`} />
+                <Row label="Minimum received" value={`${amountText(minOut, 6)} ${payEth ? coin.symbol : "ETH"}`} />
+                <Row label="Route" value={`Chimi pool · ${feeLabel(coin.fee ?? POOL_FEE)} fee`} />
+              </dl>
+            ) : null}
+
+            <p className="mt-5 px-1 text-[13px] text-faint">
+              {coin ? `One ${feeLabel(coin.fee ?? POOL_FEE)} pool fee, already in the quote` : "One pool fee per coin, already in the quote"} · Names repeat: check the address
+            </p>
+            {!loading && !live ? <p className="mt-3 px-1 text-sm text-muted">Preview pools. Swaps open once a coin is on the factory.</p> : null}
           </div>
 
-          <button type="button" disabled={busy || !tradable || lacking} onClick={() => void submit()} className="btn btn-xl btn-primary mt-2.5 w-full">
-            {loading ? "Loading coins…" : busy ? "Swapping…" : !coin ? "No coins yet" : !tradable ? "Preview coin" : !account ? "Connect wallet" : lacking ? `Not enough ${paySymbol}` : payEth ? `Buy ${coin.symbol}` : `Sell ${coin.symbol}`}
-          </button>
-          <Note kind={kind} className="mt-2.5 mb-1 text-center">
-            {note}
-          </Note>
+          <aside className="grid gap-5">
+            {coin ? <CoinPanel coin={coin} image={coinImage} stats={stats[coin.token.toLowerCase()]} ethUsd={ethUsd} /> : null}
+            <PopularCoins list={popular} images={images} ethUsd={ethUsd} picked={coin?.token} onPick={(c) => pick(c, { buy: true, scroll: true })} />
+            <RecentCoins coins={recentCoins} images={images} onPick={(c) => pick(c, { buy: true, scroll: true })} />
+          </aside>
         </div>
-
-        {coin ? (
-          <dl className="mt-4 space-y-2.5 px-3 text-[13px]">
-            <Row label="Rate" value={`1 ${coin.symbol} = ${priceEth > 0 ? ethText(priceEth) : "0"} ETH`} />
-            <Row label="Minimum received" value={quote === 0n ? "—" : `${amountText(minOut, 6)} ${recvSymbol}`} />
-            <Row label="Route" value={`Chimi pool · ${feeLabel(coin.fee ?? POOL_FEE)} fee`} />
-          </dl>
-        ) : null}
-
-        {coin ? (
-          <Link to="/coin/$address" params={{ address: coin.token }} className="card card-lift group mt-5 flex items-center gap-3.5 p-4">
-            <TokenLogo symbol={coin.symbol} image={coinImage} size={40} />
-            <span className="min-w-0 flex-1">
-              <span className="block truncate text-[15px] font-semibold">{coin.name}</span>
-              <span className="block text-[13px] text-muted">Chart, trades and holders</span>
-            </span>
-            <IconChevronRight size={17} className="text-faint transition-transform group-hover:translate-x-0.5 group-hover:text-fg" />
-          </Link>
-        ) : null}
-
-        {!loading && !live ? <p className="mt-4 text-center text-sm text-muted">Preview pools. Swaps open once a coin is on the factory.</p> : null}
       </div>
 
       {picker ? (
@@ -241,10 +318,8 @@ function SwapPage() {
           ethUsd={ethUsd}
           onClose={() => setPicker(false)}
           onPick={(c) => {
-            setToken(c.token);
             setPicker(false);
-            setAmount("");
-            setNote("");
+            pick(c);
           }}
         />
       ) : null}
@@ -261,79 +336,30 @@ function Row({ label, value }: { label: string; value: string }) {
   );
 }
 
-function Field({
-  label,
-  balance,
-  value,
-  onChange,
-  symbol,
-  eth,
-  image,
-  onPick,
-  onMax,
-  readOnly,
-  dim,
-  usd,
-  bad,
-}: {
-  label: string;
-  balance?: bigint;
-  value: string;
-  onChange?: (value: string) => void;
-  symbol: string;
-  eth: boolean;
-  image?: string;
-  onPick?: () => void;
-  onMax?: () => void;
-  readOnly?: boolean;
-  dim?: boolean;
-  usd?: string;
-  bad?: boolean;
-}) {
-  const chip = (
-    <>
-      {eth ? <EthLogo size={26} /> : <TokenLogo symbol={symbol} image={image} size={26} />}
-      {symbol}
-      {onPick ? <IconChevronDown size={14} className="text-muted" /> : null}
-    </>
-  );
-  const chipClass = "flex shrink-0 items-center gap-2 rounded-full bg-raise2 py-1.5 pr-3 pl-1.5 text-base font-semibold";
+/** The ETH side, or the coin side: a pill to pick another coin, or a white "Select coin" while none is picked. */
+function Chip({ eth, symbol, image, onPick }: { eth: boolean; symbol?: string; image?: string; onPick?: () => void }) {
+  if (eth) {
+    return (
+      <span className="swap-chip">
+        <EthLogo size={28} />
+        ETH
+      </span>
+    );
+  }
+  if (!symbol) {
+    return (
+      <button type="button" onClick={onPick} disabled={!onPick} className="swap-chip swap-chip-empty">
+        Select coin
+        <IconChevronDown size={15} />
+      </button>
+    );
+  }
   return (
-    <div className={`rounded-xl border px-4 py-4 transition-colors sm:px-5 ${bad ? "border-down/60" : "border-transparent focus-within:border-edge"} ${readOnly ? "bg-bg/60" : "bg-bg"}`}>
-      <div className="flex justify-between text-[13px] text-muted">
-        <span>{label}</span>
-        {balance === undefined ? null : onMax ? (
-          <button type="button" onClick={onMax} className="num hover:text-fg">
-            Balance {amountText(balance)} · <span className="font-semibold text-gold">Max</span>
-          </button>
-        ) : (
-          <span className="num">Balance {amountText(balance)}</span>
-        )}
-      </div>
-      <div className="mt-2 flex items-center gap-3">
-        {readOnly ? (
-          <span className={`num min-w-0 flex-1 truncate text-[36px] leading-[1.1] font-medium tracking-[-0.03em] ${dim ? "text-faint" : ""}`}>{value}</span>
-        ) : (
-          <input
-            inputMode="decimal"
-            value={value}
-            placeholder="0"
-            aria-label="Amount to pay"
-            autoComplete="off"
-            onChange={(e) => onChange?.(e.target.value.replace(",", "."))}
-            className="num min-w-0 flex-1 bg-transparent text-[36px] leading-[1.1] font-medium tracking-[-0.03em] outline-none placeholder:text-faint"
-          />
-        )}
-        {onPick ? (
-          <button type="button" onClick={onPick} className={`${chipClass} transition-colors hover:bg-edge`}>
-            {chip}
-          </button>
-        ) : (
-          <span className={chipClass}>{chip}</span>
-        )}
-      </div>
-      <p className="num mt-1.5 h-[18px] text-[13px] text-muted">{usd ?? ""}</p>
-    </div>
+    <button type="button" onClick={onPick} disabled={!onPick} className="swap-chip swap-chip-pick">
+      <TokenLogo symbol={symbol} image={image} size={28} />
+      <span className="max-w-[8rem] truncate">${symbol}</span>
+      <IconChevronDown size={15} className="text-muted" />
+    </button>
   );
 }
 
@@ -366,7 +392,7 @@ function Picker({
         {list.map((c) => {
           const eth = Number(wethPerToken(c.sqrtPriceX96, c.tokenIs0)) / 1e18;
           return (
-            <button key={c.token} type="button" onClick={() => onPick(c)} className={`flex items-center gap-3.5 rounded-xl px-3 py-2.5 text-left transition-colors hover:bg-raise2 ${c.token === current ? "bg-raise" : ""}`}>
+            <button key={c.token} type="button" onClick={() => onPick(c)} className={`flex items-center gap-3.5 rounded-xl px-3 py-2.5 text-left transition-colors hover:bg-raise2 ${c.token.toLowerCase() === current?.toLowerCase() ? "bg-raise" : ""}`}>
               <TokenLogo symbol={c.symbol} image={images[c.token.toLowerCase()]} size={40} />
               <span className="min-w-0 flex-1">
                 <span className="block truncate text-[15px] font-medium">{c.name}</span>

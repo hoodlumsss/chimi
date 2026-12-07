@@ -1,5 +1,6 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useTabTitle } from "@/lib/chimi/tab-title";
 import { isAddress } from "viem";
 import { giwaChain } from "@/lib/chimi/chain";
 import { ago, amountText, compactCount, compactUsd, ethText, money } from "@/lib/chimi/format";
@@ -70,14 +71,7 @@ function TraderPage() {
   const name = profile?.name ?? undefined;
   const display = name ? name.replace(/\.up\.id$/, "") : valid ? shortAddr(address) : "";
 
-  useEffect(() => {
-    if (!valid) return;
-    const before = document.title;
-    document.title = `${name ?? shortAddr(address)} · Chimi`;
-    return () => {
-      document.title = before;
-    };
-  }, [valid, address, name]);
+  useTabTitle(valid ? `${name ?? shortAddr(address)} · Chimi` : undefined);
   useEffect(() => {
     setTab("holdings");
     setShown(25);

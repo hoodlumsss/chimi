@@ -1739,7 +1739,7 @@ li.lead-row:last-child {
 }
 
 /*
- * The board on the home page (home-board.tsx). On top, Trending (trending.tsx): a first tile with the latest trades
+ * The board on the home page (home-board.tsx). On top, Spotlight (trending.tsx): a first tile with the latest trades
  * and the day's total, then the five coins trading most as tall tiles. Under it the bar to filter, search, sort and
  * pick the layout, then the coins as a list (the default) or a grid of cards.
  */
@@ -2142,7 +2142,7 @@ li.lead-row:last-child {
 }
 
 /*
- * The first time Trending comes into view in a visit: the first tile rises, then the coin tiles open out after it one
+ * The first time Spotlight comes into view in a visit: the first tile rises, then the coin tiles open out after it one
  * by one, each swinging round on its left edge like a panel of a folding screen, its shadow lifting as it turns.
  * Each rank is pressed on as a seal, each line draws in, and the five pictures settle into the first tile's row.
  */

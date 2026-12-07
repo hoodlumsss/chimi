@@ -32,7 +32,7 @@ import { Trending } from "@/components/chimi/trending";
 import { Change, Seg, Sparkline } from "@/components/chimi/ui";
 
 /*
- * The home page's board: every coin on Chimi. On top, Trending: the five coins trading most right now, with the
+ * The home page's board: every coin on Chimi. On top, Spotlight: the five coins trading most right now, with the
  * latest trades (trending.tsx). Under it a bar to filter, search and sort the board, and to show it as a list (the
  * default) or as a grid of coin cards. Each list row is one press from a buy; a card carries the same buy button on
  * its picture.

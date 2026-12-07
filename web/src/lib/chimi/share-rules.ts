@@ -69,7 +69,7 @@ export function pageCards(network: string, l1 = "Ethereum"): Record<PageKey, Pag
     },
     pools: {
       path: "/pools",
-      title: "Pools · Chimi",
+      title: "Liquidity · Chimi",
       description: `Every Chimi pool on ${network}: its liquidity, its volume and the fees it has earned.`,
       headline: "Every pool, in one place",
       sub: "Liquidity, volume and the fees each pool has earned.",

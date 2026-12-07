@@ -447,7 +447,7 @@ function Docs() {
             </P>
             <P>
               <Link to="/pools" className="docs-link">
-                Pools
+                Liquidity
               </Link>
             </P>
           </Section>

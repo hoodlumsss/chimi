@@ -27,7 +27,7 @@ const PAGES = [
   { to: "/launch", title: "Launch a coin", sub: "One transaction, straight into a locked pool", icon: IconPlus },
   { to: "/swap", title: "Swap", sub: "DEX: buy or sell any coin", icon: IconSwap },
   { to: "/locks", title: "Locks", sub: "DEX: creators' first buys, locked", icon: IconLock },
-  { to: "/pools", title: "Pools", sub: "Add liquidity and collect fees", icon: IconPools },
+  { to: "/pools", title: "Liquidity", sub: "DEX: pools, add liquidity and collect fees", icon: IconPools },
   { to: "/analytics", title: "Analytics", sub: "Volume and launches", icon: IconChart },
   { to: "/points", title: "Points", sub: "Houses: the daily pool and the season board", icon: IconPoints },
   { to: "/houses", title: "Houses", sub: "Trade under one seal", icon: IconHouse },

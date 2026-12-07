@@ -11,7 +11,7 @@ import { GAS_RESERVE, PERCENTS, popularCoins, shareOf } from "@/lib/chimi/swap-r
 import { useTokenImages } from "@/lib/chimi/token-image";
 import { IconArrowDown, IconChevronDown, IconExternal, IconSearch, IconSliders } from "@/components/chimi/icons";
 import { useChimi } from "@/components/chimi/provider";
-import { CoinPanel, PopularCoins, RecentCoins, SealOrbit, TradeHead } from "@/components/chimi/swap-side";
+import { CoinPanel, PopularCoins, RecentCoins, SealPress, TradeHead } from "@/components/chimi/swap-side";
 import { toast } from "@/components/chimi/toast";
 import { LiveNumber } from "@/components/chimi/motion";
 import { DoneFloat, DoneLabel, numberToWei, useTradeDone, weiToNumber } from "@/components/chimi/trade-done";
@@ -198,7 +198,7 @@ function SwapPage() {
   return (
     <main className="page pt-6 pb-20 sm:pt-8">
       <div className="mx-auto w-full max-w-[1120px]">
-        <TradeHead title="Swap" art={<SealOrbit />}>
+        <TradeHead title="Swap" art={<SealPress />}>
           Trade any coin on {NETWORK.name}, straight from its locked pool.
         </TradeHead>
 

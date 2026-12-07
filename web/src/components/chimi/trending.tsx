@@ -1,6 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
-import { ART, NAME, morphFrom, useWayBack } from "@/lib/chimi/coin-morph";
+import { morphFrom, wayBackProps } from "@/lib/chimi/coin-morph";
 import { ago, compactCount } from "@/lib/chimi/format";
 import type { CoinStats } from "@/lib/chimi/live";
 import type { Coin, PoolSwap } from "@/lib/chimi/market";
@@ -18,7 +18,7 @@ import { Change, Sparkline } from "@/components/chimi/ui";
  * The first time it comes into view in a visit, the tiles open out one after another from the first tile like the
  * panels of a folding screen (byeongpung); each one's rank is then pressed on as a red seal and its line draws in.
  * After that (coming back from a coin, say) it simply stands there. A trade lights its tile, and tiles that change
- * rank slide to their new place. Pressing a tile opens the coin with its picture and name carried into the coin page
+ * rank slide to their new place. Pressing a tile opens the coin with its picture stamped into the coin page
  * (lib/chimi/coin-morph.ts).
  */
 
@@ -75,6 +75,7 @@ export function Trending({
   waiting,
   ready,
   hits,
+  backKey,
 }: {
   rows: TrendRow[];
   byPool: Record<string, PoolSwap[] | undefined>;
@@ -85,6 +86,8 @@ export function Trending({
   ready: boolean;
   /** Tiles whose coin just traded ("buy" or "sell"), by lowercase token. */
   hits: Record<string, string>;
+  /** The link the board is coming back to from its coin ("trend:0x…"), for a moment (coin-morph.ts). */
+  backKey?: string;
 }) {
   const box = useRef<HTMLElement>(null);
   const cards = useRef<HTMLOListElement>(null);
@@ -116,7 +119,7 @@ export function Trending({
               ))
             : list.map((row, i) => (
                 <li key={row.token} data-flip={row.token} style={{ "--i": i } as CSSProperties}>
-                  <Tile row={row} rank={i + 1} usd={usd} hit={hits[row.token]} phase={phase} />
+                  <Tile row={row} rank={i + 1} usd={usd} hit={hits[row.token]} phase={phase} back={backKey === `trend:${row.token}`} />
                 </li>
               ))}
         </ol>
@@ -204,12 +207,9 @@ function Intro({
   );
 }
 
-function Tile({ row, rank, usd, hit, phase }: { row: TrendRow; rank: number; usd: (eth: number | undefined) => string; hit?: string; phase: Phase }) {
+function Tile({ row, rank, usd, hit, phase, back }: { row: TrendRow; rank: number; usd: (eth: number | undefined) => string; hit?: string; phase: Phase; back: boolean }) {
   const holders = useHolderCount(row.coin.preview ? undefined : row.coin.token);
   const key = `trend:${row.token}`;
-  // Back from this coin's page: the picture and name land here again.
-  const back = useWayBack(key);
-  const named = (name: string) => (back ? { style: { viewTransitionName: name }, "data-morphing": "" } : {});
   const cap: ReactNode = phase === "wait" ? usd(row.capEth) : <LiveNumber value={row.capEth} format={usd} countUp={phase === "deal"} ms={1100} />;
 
   return (
@@ -225,7 +225,7 @@ function Tile({ row, rank, usd, hit, phase }: { row: TrendRow; rank: number; usd
       <span className="trend-glow" aria-hidden>
         {row.image ? <img src={row.image} alt="" referrerPolicy="no-referrer" decoding="async" /> : <i style={{ background: `hsl(${hueOf(row.coin.symbol)} 70% 45%)` }} />}
       </span>
-      <span className="trend-art" data-morph-art="" {...named(ART)}>
+      <span className="trend-art" data-morph-art="" {...wayBackProps(back)}>
         <TokenArt symbol={row.coin.symbol} image={row.image} />
         <span className="trend-sheen" aria-hidden />
       </span>
@@ -234,9 +234,7 @@ function Tile({ row, rank, usd, hit, phase }: { row: TrendRow; rank: number; usd
       </span>
       <span className="trend-body">
         <span className="trend-who">
-          <b data-morph-name="" {...named(NAME)}>
-            {row.coin.name}
-          </b>
+          <b>{row.coin.name}</b>
           <small>${row.coin.symbol}</small>
         </span>
         <span className="trend-cap">

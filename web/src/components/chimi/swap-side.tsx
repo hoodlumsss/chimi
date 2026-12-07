@@ -1,5 +1,5 @@
 import { Link } from "@tanstack/react-router";
-import { useEffect, useId, useState, type ReactNode } from "react";
+import { useEffect, useId, useState, type CSSProperties, type ReactNode } from "react";
 import { giwaChain } from "@/lib/chimi/chain";
 import { compactUsd, tokenUsd } from "@/lib/chimi/format";
 import { feeLabel, type Coin } from "@/lib/chimi/market";
@@ -9,7 +9,7 @@ import { LiveNumber } from "@/components/chimi/motion";
 import { TokenLogo } from "@/components/chimi/token-logo";
 
 /*
- * The parts of the Swap page around the ticket: the big serif heading with the seal in orbit, the panel that tells you
+ * The parts of the Swap page around the ticket: the big serif heading with the seal at work, the panel that tells you
  * about the coin you picked, the most traded coins of the day and the coins you picked last time. The Bridge page
  * shares the heading.
  */
@@ -28,40 +28,51 @@ export function TradeHead({ title, children, art, center }: { title: string; chi
   );
 }
 
-/** Chimi's seal floating over two rings, a light running round them and slow glows drifting behind. */
-export function SealOrbit() {
+/** Where the ink specks fly when the seal comes down: an angle in degrees and a distance in px. */
+const SPECKS: [number, number][] = [
+  [-160, 46],
+  [-128, 34],
+  [-28, 40],
+  [-56, 52],
+  [-92, 30],
+  [8, 36],
+  [182, 38],
+];
+
+/**
+ * Chimi's seal at work: it hovers over a sheet of hanji, lifts, and presses down onto it every few seconds. Each press
+ * leaves a red print that spreads a ring of ink and slowly fades, and throws a few specks of ink. All CSS; it stands
+ * still, print showing, for anyone who asked for less motion.
+ */
+export function SealPress() {
   const id = useId().replace(/:/g, "");
-  // One orbit: the outer ring's ellipse, started at its left end.
-  const orbit = "M28,138 a132,28 0 1,0 264,0 a132,28 0 1,0 -264,0";
   return (
-    <div aria-hidden className="seal-orbit">
-      <i className="seal-aura seal-aura-a" />
-      <i className="seal-aura seal-aura-b" />
-      <i className="seal-aura seal-aura-c" />
-      <svg viewBox="0 0 320 190" className="seal-orbit-rings">
-        <defs>
-          <linearGradient id={`${id}-ring`} x1="0" x2="1">
-            <stop offset="0" stopColor="#e3b866" stopOpacity=".15" />
-            <stop offset=".45" stopColor="#ffd98f" stopOpacity="1" />
-            <stop offset="1" stopColor="#e4563d" stopOpacity=".35" />
-          </linearGradient>
-        </defs>
-        <ellipse cx="160" cy="138" rx="132" ry="28" fill="none" stroke={`url(#${id}-ring)`} strokeWidth="1.8" />
-        <ellipse cx="160" cy="138" rx="92" ry="17" fill="none" stroke="rgba(244,242,236,.34)" strokeWidth="1.2" />
-        {[
-          [52, 34, 0],
-          [262, 52, 1.2],
-          [236, 18, 2.1],
-          [84, 92, 0.6],
-          [292, 104, 1.7],
-        ].map(([x, y, delay]) => (
-          <circle key={`${x}-${y}`} cx={x} cy={y} r="1.3" fill="#f4f2ec" className="seal-star" style={{ animationDelay: `${delay}s` }} />
-        ))}
-        <circle r="2.6" fill="#fff4dc" className="seal-orbit-dot">
-          <animateMotion dur="7s" repeatCount="indefinite" path={orbit} />
-        </circle>
-      </svg>
-      <span className="seal-orbit-mark">
+    <div aria-hidden className="seal-press">
+      <i className="sp-glow" />
+      <span className="sp-floor">
+        <span className="sp-paper" />
+        <span className="sp-shadow" />
+        <span className="sp-ripple" />
+        <svg viewBox="-50 -50 100 100" className="sp-print">
+          <defs>
+            {/* Grain in the ink, the way a seal never prints a perfectly clean line. */}
+            <filter id={`${id}-ink`} x="-10%" y="-10%" width="120%" height="120%">
+              <feTurbulence type="fractalNoise" baseFrequency="0.9" numOctaves="2" seed="7" />
+              <feDisplacementMap in="SourceGraphic" scale="3.2" />
+            </filter>
+          </defs>
+          <g filter={`url(#${id}-ink)`} fill="none" stroke="#d4432b" strokeLinecap="round" strokeLinejoin="round">
+            <circle r="43" strokeWidth="5" />
+            <circle r="36.5" strokeWidth="1.4" opacity=".8" />
+            <path d="M -4 -27 C 12 -31 19 -15 6 -9 C -6 -4 -10 7 -3 17 C 3 25 13 22 15 14" strokeWidth="7" />
+            <path d="M -12 -29 C -18 -23 -15 -15 -7 -17" strokeWidth="4.5" />
+          </g>
+        </svg>
+      </span>
+      {SPECKS.map(([angle, far], i) => (
+        <i key={i} className="sp-speck" style={{ "--a": `${angle}deg`, "--d": `${far}px`, "--k": i } as CSSProperties} />
+      ))}
+      <span className="sp-seal">
         <img src="/brand/mark.jpg" alt="" width={96} height={96} />
       </span>
     </div>

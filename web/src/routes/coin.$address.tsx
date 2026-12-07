@@ -120,7 +120,8 @@ function CoinPage() {
   const [kind, setKind] = useState<"" | "bad" | "good">("");
   const [busy, setBusy] = useState(false);
   const meta = useTokenProfile(address);
-  // Opened from a board tile: the tile's picture flies into the logo here and lands with a ring of seal ink.
+  // Opened from the board: the coin's picture is stamped into the logo here, a ring of seal ink spreads from it and
+  // the title is brushed in (lib/chimi/coin-morph.ts).
   const landed = useLanding(address);
   // The creator's first buy, if they locked it at launch: the header says so while any of it is still locked.
   const { locks: tokenLocks } = useTokenLocks(address);
@@ -469,7 +470,7 @@ function CoinPage() {
                 <TokenLogo symbol={coin.symbol} image={meta?.image} size={88} shape="rounded" className="vt-coin-art" />
               </span>
               <div className="min-w-0 pb-1">
-                <h1 className="vt-coin-name truncate text-[28px] leading-tight font-semibold tracking-[-0.03em] sm:text-[34px]">{coin.name}</h1>
+                <h1 className={`truncate text-[28px] leading-tight font-semibold tracking-[-0.03em] sm:text-[34px] ${landed ? "coin-land-title" : ""}`}>{coin.name}</h1>
                 <div className="mt-1.5 flex flex-wrap items-center gap-2">
                   <span className="chip text-fg">${coin.symbol}</span>
                   {coin.preview ? (

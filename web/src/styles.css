@@ -959,67 +959,54 @@
 }
 
 /*
- * Opening a coin from the board (lib/chimi/coin-morph.ts): the tile's picture flies into the coin page's logo and its
- * name into the title, lifted on a warm glow as it goes, while the board sinks back and the coin page rises in. The
- * picture lands with a ring of seal ink spreading from it. The coin page's logo and title always carry the names;
- * on the board only the tile pressed does.
+ * Opening a coin from the board, as a seal being stamped (lib/chimi/coin-morph.ts). The picture lifts off, arcs over
+ * and presses into the coin page's logo (the script shapes that path); the coin page spreads out from where it lands
+ * like ink soaking into paper, its title is brushed in, and a ring of seal ink spreads from the logo. What's here is
+ * the part CSS can do alone, and the plain version for when the script can't shape the flight.
  */
 .vt-coin-art {
   view-transition-name: coin-art;
 }
-.vt-coin-name {
-  view-transition-name: coin-name;
-}
-::view-transition-group(coin-art),
-::view-transition-group(coin-name) {
+::view-transition-group(coin-art) {
   animation-duration: 0.56s;
   animation-timing-function: cubic-bezier(0.2, 0.85, 0.25, 1);
 }
+/* Lifted, it casts a shadow and catches a little gold light. */
 ::view-transition-image-pair(coin-art) {
-  animation: 0.56s ease-out both coin-fly-glow;
+  animation: 0.62s ease-out both coin-fly-lift;
 }
 ::view-transition-old(coin-art),
 ::view-transition-new(coin-art) {
-  animation-duration: 0.56s;
-}
-/* The name changes size on the way: each copy keeps its own shape, the old one fading as the new one comes in. */
-::view-transition-old(coin-name),
-::view-transition-new(coin-name) {
-  height: 100%;
-  width: auto;
-}
-::view-transition-old(coin-name) {
-  animation: 0.22s ease-in both page-out;
-}
-::view-transition-new(coin-name) {
-  animation: 0.3s ease-out 0.2s both coin-name-in;
+  animation-duration: 0.5s;
 }
 @media (prefers-reduced-motion: no-preference) {
+  /* The two pages lie one over the other while the ink spreads, not added together as a cross-fade would. */
+  html:active-view-transition-type(coin)::view-transition-old(root),
+  html:active-view-transition-type(coin)::view-transition-new(root) {
+    mix-blend-mode: normal;
+  }
   html:active-view-transition-type(coin)::view-transition-old(root) {
-    animation: 0.28s cubic-bezier(0.3, 0, 0.3, 1) both coin-page-out;
+    animation: 0.3s cubic-bezier(0.3, 0, 0.3, 1) both coin-page-out;
   }
   html:active-view-transition-type(coin)::view-transition-new(root) {
     animation: 0.46s cubic-bezier(0.16, 1, 0.3, 1) 0.14s both coin-page-in;
   }
 }
-@keyframes coin-fly-glow {
+@keyframes coin-fly-lift {
   0%,
   100% {
     filter: none;
   }
-  45% {
-    filter: drop-shadow(0 16px 26px rgba(0, 0, 0, 0.55)) drop-shadow(0 0 18px rgba(227, 184, 102, 0.5));
+  48% {
+    filter: drop-shadow(0 26px 22px rgba(0, 0, 0, 0.5)) drop-shadow(0 0 16px rgba(227, 184, 102, 0.45));
   }
-}
-@keyframes coin-name-in {
-  from {
-    opacity: 0;
+  84% {
+    filter: drop-shadow(0 6px 8px rgba(0, 0, 0, 0.45));
   }
 }
 @keyframes coin-page-out {
   to {
     opacity: 0;
-    transform: scale(0.975);
   }
 }
 @keyframes coin-page-in {
@@ -1028,7 +1015,33 @@
     transform: translateY(18px);
   }
 }
-/* The landing: the logo gives as the seal is pressed, and a ring of ink spreads from it. */
+/* The title, brushed in from the left as the ink reaches it, the stroke's edge soft. */
+.coin-land-title {
+  animation: 0.75s cubic-bezier(0.3, 0.6, 0.2, 1) 0.42s both coin-brush;
+}
+@keyframes coin-brush {
+  from {
+    opacity: 0.2;
+    filter: blur(3px);
+    -webkit-mask-position: 100% 0;
+    mask-position: 100% 0;
+  }
+  to {
+    opacity: 1;
+    filter: none;
+    -webkit-mask-position: 0 0;
+    mask-position: 0 0;
+  }
+}
+.coin-land-title {
+  -webkit-mask-image: linear-gradient(90deg, #000 46%, transparent 56%);
+  mask-image: linear-gradient(90deg, #000 46%, transparent 56%);
+  -webkit-mask-size: 220% 100%;
+  mask-size: 220% 100%;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+}
+/* The landing: as the seal is pressed (the flight's last give), a ring of ink spreads from the logo. */
 .coin-land::after {
   content: "";
   position: absolute;
@@ -1038,10 +1051,7 @@
   box-shadow: 0 0 22px color-mix(in srgb, var(--color-seal) 55%, transparent);
   opacity: 0;
   pointer-events: none;
-  animation: 0.95s cubic-bezier(0.2, 0.7, 0.2, 1) 0.5s both coin-land-ring;
-}
-.coin-land > * {
-  animation: 0.5s cubic-bezier(0.3, 1.4, 0.5, 1) 0.46s both coin-land-press;
+  animation: 0.95s cubic-bezier(0.2, 0.7, 0.2, 1) 0.55s both coin-land-ring;
 }
 @keyframes coin-land-ring {
   0% {
@@ -1053,14 +1063,9 @@
     transform: scale(1.32);
   }
 }
-@keyframes coin-land-press {
-  35% {
-    transform: scale(0.94);
-  }
-}
 @media (prefers-reduced-motion: reduce) {
   .coin-land::after,
-  .coin-land > * {
+  .coin-land-title {
     animation: none;
   }
 }
@@ -4843,8 +4848,14 @@ html[data-intro="play"] .intro {
   }
 }
 
-/* The seal in orbit, beside the Swap title. Hidden on a phone, where the title has the width to itself. */
-.seal-orbit {
+/*
+ * Chimi's seal at work, beside the Swap title (swap-side.tsx SealPress). Hidden on a phone, where the title has the
+ * width to itself. A sheet of hanji lies in perspective under the seal; every 4.8 s the seal lifts, comes down on it
+ * and gives, the sheet takes a red print that spreads a ring of ink and fades, and specks of ink fly. One clock runs
+ * everything, so each part keys off the same moment: the press, at 47%.
+ */
+.seal-press {
+  --sp-loop: 4.8s;
   position: relative;
   flex-shrink: 0;
   width: 320px;
@@ -4854,22 +4865,76 @@ html[data-intro="play"] .intro {
   animation: trade-fade 1.2s 0.1s ease-out both;
 }
 @media (max-width: 767px) {
-  .seal-orbit {
+  .seal-press {
     display: none;
   }
 }
-.seal-orbit-rings {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  overflow: visible;
-  filter: drop-shadow(0 0 5px rgba(227, 184, 102, 0.55));
-}
-.seal-orbit-mark {
+.sp-glow {
   position: absolute;
   left: 50%;
-  top: 22px;
+  top: 150px;
+  width: 260px;
+  height: 120px;
+  margin: -60px 0 0 -130px;
+  border-radius: 9999px;
+  background: radial-gradient(closest-side, rgba(227, 184, 102, 0.26), rgba(212, 67, 43, 0.12) 55%, transparent);
+  filter: blur(12px);
+  animation: sp-glow var(--sp-loop) ease-out infinite;
+}
+/* The floor the seal presses on: a square sheet laid flat, seen from above and in front. */
+.sp-floor {
+  position: absolute;
+  left: 50%;
+  top: 150px;
+  width: 190px;
+  height: 190px;
+  margin: -95px 0 0 -95px;
+  transform: perspective(560px) rotateX(66deg) rotateZ(-9deg);
+  transform-style: preserve-3d;
+}
+.sp-paper {
+  position: absolute;
+  inset: 14px;
+  border-radius: 3px;
+  background:
+    linear-gradient(135deg, rgba(248, 238, 214, 0.2), rgba(226, 208, 170, 0.08)),
+    var(--grain);
+  box-shadow:
+    inset 0 0 0 1px rgba(227, 184, 102, 0.3),
+    0 0 46px rgba(227, 184, 102, 0.14);
+}
+.sp-shadow,
+.sp-ripple,
+.sp-print {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 92px;
+  height: 92px;
+  margin: -46px 0 0 -46px;
+}
+.sp-shadow {
+  border-radius: 9999px;
+  background: radial-gradient(closest-side, rgba(0, 0, 0, 0.65), transparent);
+  animation: sp-shadow var(--sp-loop) ease-in-out infinite;
+}
+.sp-ripple {
+  border: 2px solid var(--color-seal-hi);
+  border-radius: 9999px;
+  box-shadow: 0 0 14px rgba(212, 67, 43, 0.55);
+  opacity: 0;
+  animation: sp-ripple var(--sp-loop) cubic-bezier(0.2, 0.7, 0.3, 1) infinite;
+}
+.sp-print {
+  overflow: visible;
+  opacity: 0;
+  filter: drop-shadow(0 0 6px rgba(212, 67, 43, 0.45));
+  animation: sp-print var(--sp-loop) ease-out infinite;
+}
+.sp-seal {
+  position: absolute;
+  left: 50%;
+  top: 14px;
   width: 96px;
   height: 96px;
   margin-left: -48px;
@@ -4877,81 +4942,146 @@ html[data-intro="play"] .intro {
   border-radius: 9999px;
   box-shadow:
     0 0 0 1px color-mix(in srgb, var(--color-gold) 40%, transparent),
-    0 0 36px 4px color-mix(in srgb, var(--color-seal) 38%, transparent),
-    0 0 90px 24px color-mix(in srgb, var(--color-gold) 12%, transparent);
-  animation: seal-bob 6s ease-in-out infinite;
+    0 14px 26px -10px rgba(0, 0, 0, 0.7),
+    0 0 34px 2px color-mix(in srgb, var(--color-seal) 30%, transparent);
+  transform-origin: 50% 100%;
+  animation: sp-seal var(--sp-loop) cubic-bezier(0.45, 0, 0.55, 1) infinite;
 }
-.seal-orbit-mark img {
+.sp-seal img {
   width: 100%;
   height: 100%;
   object-fit: cover;
 }
-.seal-aura {
+.sp-speck {
   position: absolute;
+  left: 50%;
+  top: 146px;
+  width: 4px;
+  height: 4px;
+  margin: -2px 0 0 -2px;
   border-radius: 9999px;
-  filter: blur(26px);
+  background: var(--color-seal-hi);
+  box-shadow: 0 0 6px rgba(228, 86, 61, 0.8);
+  opacity: 0;
+  animation: sp-speck var(--sp-loop) cubic-bezier(0.15, 0.7, 0.3, 1) infinite;
 }
-.seal-aura-a {
-  left: 40px;
-  top: 6px;
-  width: 140px;
-  height: 140px;
-  background: radial-gradient(closest-side, rgba(212, 67, 43, 0.75), transparent);
-  animation: seal-aura-a 13s ease-in-out infinite alternate;
+.sp-speck:nth-of-type(2n) {
+  width: 3px;
+  height: 3px;
+  background: var(--color-gold);
+  box-shadow: 0 0 6px rgba(227, 184, 102, 0.8);
 }
-.seal-aura-b {
-  right: 34px;
-  top: 26px;
-  width: 124px;
-  height: 124px;
-  background: radial-gradient(closest-side, rgba(227, 184, 102, 0.6), transparent);
-  animation: seal-aura-b 17s ease-in-out infinite alternate;
-}
-.seal-aura-c {
-  left: 120px;
-  top: 78px;
-  width: 92px;
-  height: 92px;
-  background: radial-gradient(closest-side, rgba(124, 140, 255, 0.5), transparent);
-  animation: seal-aura-c 9s ease-in-out infinite alternate;
-}
-.seal-star {
-  animation: seal-twinkle 3.2s ease-in-out infinite;
-}
-.seal-orbit-dot {
-  filter: drop-shadow(0 0 4px #ffe2a8);
-}
-@keyframes seal-bob {
+/* Hover, lift with a slight turn, drop, give as it presses, rise again. */
+@keyframes sp-seal {
   0%,
   100% {
     transform: translateY(0);
   }
-  50% {
-    transform: translateY(-7px);
+  18% {
+    transform: translateY(-4px);
+  }
+  36% {
+    transform: translateY(-14px) rotate(-5deg);
+    animation-timing-function: cubic-bezier(0.6, 0, 0.9, 0.5);
+  }
+  46% {
+    transform: translateY(46px) scale(0.92);
+  }
+  49% {
+    transform: translateY(48px) scale(0.98, 0.86);
+  }
+  53% {
+    transform: translateY(46px) scale(0.92);
+    animation-timing-function: cubic-bezier(0.2, 0.7, 0.3, 1);
+  }
+  70% {
+    transform: translateY(-3px);
   }
 }
-@keyframes seal-aura-a {
-  to {
-    transform: translate(46px, 16px) scale(1.18);
-  }
-}
-@keyframes seal-aura-b {
-  to {
-    transform: translate(-40px, 22px) scale(0.86);
-  }
-}
-@keyframes seal-aura-c {
-  to {
-    transform: translate(20px, -26px) scale(1.25);
-  }
-}
-@keyframes seal-twinkle {
+@keyframes sp-shadow {
   0%,
   100% {
-    opacity: 0.15;
+    opacity: 0.3;
+    transform: scale(0.62);
   }
-  50% {
-    opacity: 0.9;
+  36% {
+    opacity: 0.18;
+    transform: scale(0.5);
+  }
+  46%,
+  53% {
+    opacity: 0.7;
+    transform: scale(1);
+  }
+  70% {
+    opacity: 0.3;
+    transform: scale(0.62);
+  }
+}
+@keyframes sp-print {
+  0%,
+  46.5% {
+    opacity: 0;
+    transform: scale(1.1);
+  }
+  48% {
+    opacity: 1;
+    transform: scale(1.04);
+  }
+  54% {
+    opacity: 0.95;
+    transform: none;
+  }
+  78% {
+    opacity: 0.75;
+    transform: none;
+  }
+  97%,
+  100% {
+    opacity: 0;
+    transform: none;
+  }
+}
+@keyframes sp-ripple {
+  0%,
+  46.5% {
+    opacity: 0;
+    transform: scale(0.8);
+  }
+  48% {
+    opacity: 0.85;
+    transform: scale(0.9);
+  }
+  74%,
+  100% {
+    opacity: 0;
+    transform: scale(2.1);
+  }
+}
+@keyframes sp-speck {
+  0%,
+  46.5% {
+    opacity: 0;
+    transform: none;
+  }
+  48% {
+    opacity: 1;
+    transform: rotate(var(--a)) translateX(6px);
+  }
+  62%,
+  100% {
+    opacity: 0;
+    transform: rotate(var(--a)) translateX(var(--d));
+  }
+}
+@keyframes sp-glow {
+  0%,
+  44%,
+  100% {
+    opacity: 0.7;
+  }
+  48% {
+    opacity: 1;
   }
 }
 @keyframes trade-fade {
@@ -5303,12 +5433,17 @@ html[data-intro="play"] .intro {
   .trade-rule,
   .trade-arrive,
   .trade-row,
-  .seal-orbit,
-  .seal-orbit *,
+  .seal-press,
+  .seal-press *,
   .swap-slip-menu {
     animation: none !important;
   }
-  .seal-orbit-dot {
+  /* Standing still: the seal over the sheet, last press's print showing. */
+  .sp-print {
+    opacity: 0.9;
+  }
+  .sp-ripple,
+  .sp-speck {
     display: none;
   }
   .br-ridge {

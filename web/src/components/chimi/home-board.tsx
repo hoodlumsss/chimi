@@ -15,6 +15,7 @@ import {
   type BoardView,
 } from "@/lib/chimi/board-rules";
 import { burnedText } from "@/lib/chimi/burned";
+import { morphFrom, useWayBackKey, wayBackProps } from "@/lib/chimi/coin-morph";
 import { ago, compactUsd, ethText } from "@/lib/chimi/format";
 import { coinStats, type CoinStats } from "@/lib/chimi/live";
 import type { Coin, PoolSwap } from "@/lib/chimi/market";
@@ -113,6 +114,8 @@ export function PairsBoard({ coins, stats, images, byPool, burned, links, offici
   const [view, setView] = useBoardView();
   const [shown, setShown] = useState(PAGE.list);
   const live = useLiveTokens();
+  // Coming back from a coin opened here: the link it was opened from takes its picture back (coin-morph.ts).
+  const backKey = useWayBackKey();
 
   const rows = useMemo<Row[]>(
     () =>
@@ -298,12 +301,20 @@ export function PairsBoard({ coins, stats, images, byPool, burned, links, offici
             const token = row.token;
             const isNew = row.born !== undefined && now - row.born < DAY;
             return (
-              <li key={row.coin.token} data-flip={token} data-hit={hits[token]} className="pair-item border-b border-line/60 last:border-0">
+              <li key={row.coin.token} data-flip={token} data-hit={hits[token]} data-morph="" className="pair-item border-b border-line/60 last:border-0">
                 <div className="pairs-grid">
                   <span className="pg-pair">
-                    <Link to="/coin/$address" params={{ address: row.coin.token }} className="pair-name" aria-label={`${row.coin.name} ($${row.coin.symbol})`}>
+                    <Link
+                      to="/coin/$address"
+                      params={{ address: row.coin.token }}
+                      className="pair-name"
+                      aria-label={`${row.coin.name} ($${row.coin.symbol})`}
+                      onClick={(e) => morphFrom(e, `list:${token}`, row.coin.token)}
+                    >
                       <span className="pg-logo-wrap">
-                        <TokenLogo symbol={row.coin.symbol} image={row.image} size={40} className="pg-logo" style={LOGO_BOX} />
+                        <span className="block rounded-full" data-morph-art="" {...wayBackProps(backKey === `list:${token}`)}>
+                          <TokenLogo symbol={row.coin.symbol} image={row.image} size={40} className="pg-logo" style={LOGO_BOX} />
+                        </span>
                         {official === token ? (
                           <span aria-hidden title="Official" className="pg-official-badge">
                             <IconCheck size={9} />
@@ -403,9 +414,11 @@ export function PairsBoard({ coins, stats, images, byPool, burned, links, offici
               const pending = !row.coin.preview && !tradesReady && row.stats.volEth === undefined;
               const isNew = row.born !== undefined && now - row.born < DAY;
               return (
-                <li key={row.coin.token} data-flip={token} data-hit={hits[token]} className="coin-card">
+                <li key={row.coin.token} data-flip={token} data-hit={hits[token]} data-morph="" className="coin-card">
                   <div className="coin-card-art">
-                    <TokenArt symbol={row.coin.symbol} image={row.image} />
+                    <span className="absolute inset-0 block" data-morph-art="" {...wayBackProps(backKey === `grid:${token}`)}>
+                      <TokenArt symbol={row.coin.symbol} image={row.image} />
+                    </span>
                     <span className="coin-card-tags">
                       {official === token ? <span className="official-tag">Official</span> : null}
                       {locked?.has(token) ? <DevLockedTag /> : null}
@@ -417,7 +430,13 @@ export function PairsBoard({ coins, stats, images, byPool, burned, links, offici
                   </div>
                   <div className="coin-card-body">
                     <div className="flex items-center justify-between gap-2">
-                      <Link to="/coin/$address" params={{ address: row.coin.token }} className="coin-card-link" aria-label={`${row.coin.name} ($${row.coin.symbol})`}>
+                      <Link
+                        to="/coin/$address"
+                        params={{ address: row.coin.token }}
+                        className="coin-card-link"
+                        aria-label={`${row.coin.name} ($${row.coin.symbol})`}
+                        onClick={(e) => morphFrom(e, `grid:${token}`, row.coin.token)}
+                      >
                         {row.coin.symbol}
                       </Link>
                       {row.stats.spark.length > 1 ? <Sparkline values={row.stats.spark} width={64} height={20} className="shrink-0" /> : null}
@@ -468,7 +487,7 @@ export function PairsBoard({ coins, stats, images, byPool, burned, links, offici
       <h2 id="board-title" className="sr-only">
         Board
       </h2>
-      <Trending rows={rows} byPool={byPool} usd={usd} now={now} waiting={waiting} ready={tradesReady} hits={hits} />
+      <Trending rows={rows} byPool={byPool} usd={usd} now={now} waiting={waiting} ready={tradesReady} hits={hits} backKey={backKey} />
       {tools}
       {nothingYet ? (
         <div className="card px-4 py-12 text-center">

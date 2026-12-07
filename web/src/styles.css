@@ -4645,28 +4645,109 @@ html[data-intro="play"] .intro {
   font-weight: 700;
 }
 
-/* The Bridge banner: the canvas sky, the two worlds over it, their names, and the title between them. */
+/*
+ * The Bridge banner (bridge-art.tsx): the title, then a roof ridge between the two chains' seals. The ridge draws
+ * itself, its end tiles settle in turn, then a wave of light runs along the tiles and the seal it reaches ripples.
+ */
 .br-hero {
   position: relative;
-  height: 330px;
+  padding-top: 1.25rem;
+}
+.br-title {
+  position: relative;
+  z-index: 1;
+  text-align: center;
+}
+.br-title .trade-sub {
+  margin-inline: auto;
+  max-width: 30rem;
+}
+.br-band {
+  position: relative;
+  height: 172px;
+  margin-top: -64px;
 }
 @media (max-width: 639px) {
-  .br-hero {
-    height: 250px;
+  .br-band {
+    height: 118px;
+    margin-top: 0.75rem;
   }
 }
-.br-sky,
-.br-worlds {
+.br-ridge-art {
   position: absolute;
   inset: 0;
+  overflow: visible;
   pointer-events: none;
 }
-.br-sky {
-  animation: trade-fade 0.8s ease-out both;
+.br-seal {
+  animation: trade-fade 0.9s 0.05s ease-out both;
 }
-.br-worlds {
-  overflow: visible;
-  animation: trade-fade 0.9s 0.1s ease-out both;
+.br-ridge {
+  stroke-dasharray: 1;
+  stroke-dashoffset: 1;
+  animation: br-draw 1.2s 0.2s cubic-bezier(0.45, 0.05, 0.25, 1) forwards;
+}
+@keyframes br-draw {
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+.br-tile {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: br-tile-in 0.38s cubic-bezier(0.2, 0.9, 0.3, 1.3) both;
+  animation-delay: calc(0.35s + var(--i, 0) * (0.95s / var(--n, 1)));
+}
+@keyframes br-tile-in {
+  from {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.2);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.br-tile-lit {
+  opacity: 0;
+  animation: br-lit 4.2s ease-in-out infinite;
+  animation-delay: calc(1.7s + var(--k, 0) * (1.9s / var(--n, 1)));
+}
+@keyframes br-lit {
+  0% {
+    opacity: 0;
+  }
+  7% {
+    opacity: 1;
+  }
+  24%,
+  100% {
+    opacity: 0;
+  }
+}
+/* The seal the wave leaves ripples as it sets off; the one it reaches ripples as it lands. */
+.br-ripple {
+  opacity: 0;
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: br-ripple 4.2s ease-out infinite;
+}
+.br-ripple-from {
+  animation-delay: 1.55s;
+}
+.br-ripple-to {
+  animation-delay: 3.6s;
+}
+@keyframes br-ripple {
+  0% {
+    opacity: 0.9;
+    transform: scale(1);
+  }
+  22%,
+  100% {
+    opacity: 0;
+    transform: scale(1.45);
+  }
 }
 .br-halo {
   transform-box: fill-box;
@@ -4693,30 +4774,12 @@ html[data-intro="play"] .intro {
   white-space: nowrap;
   font-size: 13px;
   color: var(--color-muted);
+  text-shadow: 0 1px 8px rgba(9, 10, 14, 0.9);
   animation: trade-fade 0.9s 0.3s ease-out both;
 }
 @media (max-width: 639px) {
   .br-name {
     font-size: 11px;
-  }
-}
-.br-title {
-  position: absolute;
-  left: 50%;
-  top: 40%;
-  width: min(30rem, 62%);
-  transform: translate(-50%, -18%);
-  text-align: center;
-}
-.br-title .trade-sub {
-  margin-inline: auto;
-}
-@media (max-width: 639px) {
-  .br-title {
-    top: auto;
-    bottom: 6px;
-    width: 100%;
-    transform: translateX(-50%);
   }
 }
 .br-seg {
@@ -4752,8 +4815,8 @@ html[data-intro="play"] .intro {
 
 @media (prefers-reduced-motion: reduce) {
   .trade-title,
-  .br-sky,
-  .br-worlds,
+  .br-seal,
+  .br-tile,
   .br-halo,
   .br-name,
   .trade-sub,
@@ -4766,6 +4829,14 @@ html[data-intro="play"] .intro {
     animation: none !important;
   }
   .seal-orbit-dot {
+    display: none;
+  }
+  .br-ridge {
+    animation: none !important;
+    stroke-dashoffset: 0;
+  }
+  .br-tile-lit,
+  .br-ripple {
     display: none;
   }
 }

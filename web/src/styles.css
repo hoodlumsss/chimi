@@ -4275,3 +4275,497 @@ html[data-intro="play"] .intro {
     animation: none;
   }
 }
+
+/*
+ * Swap and Bridge: a big serif title in the ridge's gold with a line that draws in under it, cards that rise into
+ * place, list rows that come in one after another, and the art beside the title (the seal in orbit on Swap, the two
+ * chains and the light between them on Bridge).
+ */
+.trade-head {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 2rem;
+  min-height: 150px;
+}
+.trade-head-center {
+  justify-content: center;
+  text-align: center;
+}
+.trade-title {
+  font-family: var(--font-serif);
+  font-size: clamp(54px, 8vw, 84px);
+  line-height: 1;
+  letter-spacing: -0.01em;
+  padding-bottom: 0.06em;
+  background: linear-gradient(100deg, #f8f1e2 8%, var(--color-gold) 52%, #e4563d 104%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: trade-rise 0.6s cubic-bezier(0.2, 0.7, 0.2, 1) both;
+}
+.trade-sub {
+  margin-top: 0.6rem;
+  max-width: 34rem;
+  font-size: 16px;
+  line-height: 1.5;
+  color: var(--color-muted);
+  animation: trade-rise 0.6s 0.08s cubic-bezier(0.2, 0.7, 0.2, 1) both;
+}
+.trade-head-center .trade-sub {
+  margin-inline: auto;
+}
+.trade-rule {
+  display: block;
+  margin-top: 1.4rem;
+  height: 1px;
+  width: min(340px, 80%);
+  background: linear-gradient(90deg, color-mix(in srgb, var(--color-gold) 75%, transparent), color-mix(in srgb, var(--color-seal) 45%, transparent) 55%, transparent);
+  transform-origin: left;
+  animation: trade-rule 1s 0.2s cubic-bezier(0.2, 0.7, 0.2, 1) both;
+}
+.trade-arrive {
+  animation: trade-rise 0.46s cubic-bezier(0.2, 0.7, 0.2, 1) both;
+}
+.trade-row {
+  animation: trade-row 0.42s cubic-bezier(0.2, 0.7, 0.2, 1) both;
+  animation-delay: calc(var(--i, 0) * 55ms + 120ms);
+}
+@keyframes trade-rise {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@keyframes trade-row {
+  from {
+    opacity: 0;
+    transform: translateX(10px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@keyframes trade-rule {
+  from {
+    opacity: 0;
+    transform: scaleX(0);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* The seal in orbit, beside the Swap title. Hidden on a phone, where the title has the width to itself. */
+.seal-orbit {
+  position: relative;
+  flex-shrink: 0;
+  width: 320px;
+  height: 190px;
+  margin-block: -12px;
+  pointer-events: none;
+  animation: trade-fade 1.2s 0.1s ease-out both;
+}
+@media (max-width: 767px) {
+  .seal-orbit {
+    display: none;
+  }
+}
+.seal-orbit-rings {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  filter: drop-shadow(0 0 5px rgba(227, 184, 102, 0.55));
+}
+.seal-orbit-mark {
+  position: absolute;
+  left: 50%;
+  top: 22px;
+  width: 96px;
+  height: 96px;
+  margin-left: -48px;
+  overflow: hidden;
+  border-radius: 9999px;
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--color-gold) 40%, transparent),
+    0 0 36px 4px color-mix(in srgb, var(--color-seal) 38%, transparent),
+    0 0 90px 24px color-mix(in srgb, var(--color-gold) 12%, transparent);
+  animation: seal-bob 6s ease-in-out infinite;
+}
+.seal-orbit-mark img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.seal-aura {
+  position: absolute;
+  border-radius: 9999px;
+  filter: blur(26px);
+}
+.seal-aura-a {
+  left: 40px;
+  top: 6px;
+  width: 140px;
+  height: 140px;
+  background: radial-gradient(closest-side, rgba(212, 67, 43, 0.75), transparent);
+  animation: seal-aura-a 13s ease-in-out infinite alternate;
+}
+.seal-aura-b {
+  right: 34px;
+  top: 26px;
+  width: 124px;
+  height: 124px;
+  background: radial-gradient(closest-side, rgba(227, 184, 102, 0.6), transparent);
+  animation: seal-aura-b 17s ease-in-out infinite alternate;
+}
+.seal-aura-c {
+  left: 120px;
+  top: 78px;
+  width: 92px;
+  height: 92px;
+  background: radial-gradient(closest-side, rgba(124, 140, 255, 0.5), transparent);
+  animation: seal-aura-c 9s ease-in-out infinite alternate;
+}
+.seal-star {
+  animation: seal-twinkle 3.2s ease-in-out infinite;
+}
+.seal-orbit-dot {
+  filter: drop-shadow(0 0 4px #ffe2a8);
+}
+@keyframes seal-bob {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-7px);
+  }
+}
+@keyframes seal-aura-a {
+  to {
+    transform: translate(46px, 16px) scale(1.18);
+  }
+}
+@keyframes seal-aura-b {
+  to {
+    transform: translate(-40px, 22px) scale(0.86);
+  }
+}
+@keyframes seal-aura-c {
+  to {
+    transform: translate(20px, -26px) scale(1.25);
+  }
+}
+@keyframes seal-twinkle {
+  0%,
+  100% {
+    opacity: 0.15;
+  }
+  50% {
+    opacity: 0.9;
+  }
+}
+@keyframes trade-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+/* The ticket: two boxes, a round flip button on the seam, a slippage pill and the percent buttons. */
+.swap-leg {
+  position: relative;
+  border-radius: 1.5rem;
+  border: 1px solid var(--color-line);
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.035), transparent 120px),
+    color-mix(in srgb, var(--color-chip) 88%, transparent);
+  padding: 1.25rem 1.4rem 1.15rem;
+  transition:
+    border-color 0.2s,
+    box-shadow 0.2s;
+  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(14px);
+}
+.swap-leg:focus-within {
+  border-color: var(--color-edge);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--color-gold) 6%, transparent);
+}
+.swap-leg-out {
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.02), transparent 120px),
+    color-mix(in srgb, var(--color-bg) 82%, transparent);
+}
+.swap-leg-bad {
+  border-color: color-mix(in srgb, var(--color-down) 55%, transparent);
+}
+.swap-amount {
+  font-size: clamp(38px, 5vw, 50px);
+  line-height: 1.1;
+  font-weight: 500;
+  letter-spacing: -0.03em;
+}
+.swap-chip {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 0.55rem;
+  border-radius: 9999px;
+  border: 1px solid var(--color-line);
+  background: var(--color-raise);
+  padding: 0.4rem 0.9rem 0.4rem 0.45rem;
+  font-size: 17px;
+  font-weight: 600;
+}
+.swap-chip-pick {
+  transition:
+    background-color 0.15s,
+    border-color 0.15s;
+}
+.swap-chip-pick:hover {
+  border-color: var(--color-edge);
+  background: var(--color-raise2);
+}
+.swap-chip-empty {
+  border-color: transparent;
+  background: var(--color-fg);
+  color: var(--color-bg);
+  padding: 0.7rem 1rem 0.7rem 1.25rem;
+  box-shadow: 0 10px 28px -12px rgba(244, 242, 236, 0.35);
+  transition: transform 0.15s;
+}
+.swap-chip-empty:hover {
+  transform: translateY(-1px);
+}
+.swap-flip {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  z-index: 10;
+  display: grid;
+  width: 46px;
+  height: 46px;
+  place-items: center;
+  border-radius: 9999px;
+  border: 4px solid var(--color-bg);
+  background: var(--color-raise2);
+  color: var(--color-fg);
+  transform: translate(-50%, -50%);
+  transition:
+    transform 0.3s cubic-bezier(0.2, 0.7, 0.2, 1),
+    background-color 0.15s;
+}
+.swap-flip:hover {
+  background: var(--color-edge);
+  transform: translate(-50%, -50%) rotate(180deg);
+}
+.swap-slip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  height: 34px;
+  border-radius: 0.7rem;
+  border: 1px solid var(--color-line);
+  padding: 0 0.75rem;
+  font-size: 13px;
+  color: var(--color-muted);
+  transition:
+    border-color 0.15s,
+    color 0.15s;
+}
+.swap-slip:hover,
+.swap-slip-on {
+  border-color: var(--color-edge);
+  color: var(--color-fg);
+}
+.swap-slip-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 20;
+  display: flex;
+  gap: 0.25rem;
+  border-radius: 0.8rem;
+  border: 1px solid var(--color-edge);
+  background: var(--color-raise);
+  padding: 0.3rem;
+  box-shadow: var(--shadow-pop);
+  animation: trade-rise 0.18s ease-out both;
+}
+.swap-pct {
+  height: 30px;
+  border-radius: 0.6rem;
+  background: var(--color-raise);
+  padding: 0 0.7rem;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--color-muted);
+  font-variant-numeric: tabular-nums;
+  transition:
+    background-color 0.15s,
+    color 0.15s;
+}
+.swap-pct:hover:not(:disabled) {
+  background: var(--color-raise2);
+  color: var(--color-fg);
+}
+.swap-pct:disabled {
+  opacity: 0.45;
+}
+.swap-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  border-radius: 0.5rem;
+  background: var(--color-raise);
+  padding: 0.25rem 0.6rem;
+  color: var(--color-fg);
+}
+.swap-check::before {
+  content: "!";
+  display: grid;
+  width: 15px;
+  height: 15px;
+  place-items: center;
+  border-radius: 9999px;
+  border: 1px solid var(--color-gold);
+  color: var(--color-gold);
+  font-size: 10px;
+  font-weight: 700;
+}
+
+/* The Bridge banner: the canvas sky, the two worlds over it, their names, and the title between them. */
+.br-hero {
+  position: relative;
+  height: 330px;
+}
+@media (max-width: 639px) {
+  .br-hero {
+    height: 250px;
+  }
+}
+.br-sky,
+.br-worlds {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.br-sky {
+  animation: trade-fade 0.8s ease-out both;
+}
+.br-worlds {
+  overflow: visible;
+  animation: trade-fade 0.9s 0.1s ease-out both;
+}
+.br-halo {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: br-breathe 5s ease-in-out infinite;
+}
+.br-halo-late {
+  animation-delay: -2.5s;
+}
+@keyframes br-breathe {
+  0%,
+  100% {
+    opacity: 0.7;
+    transform: scale(0.96);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.05);
+  }
+}
+.br-name {
+  position: absolute;
+  transform: translateX(-50%);
+  white-space: nowrap;
+  font-size: 13px;
+  color: var(--color-muted);
+  animation: trade-fade 0.9s 0.3s ease-out both;
+}
+@media (max-width: 639px) {
+  .br-name {
+    font-size: 11px;
+  }
+}
+.br-title {
+  position: absolute;
+  left: 50%;
+  top: 40%;
+  width: min(30rem, 62%);
+  transform: translate(-50%, -18%);
+  text-align: center;
+}
+.br-title .trade-sub {
+  margin-inline: auto;
+}
+@media (max-width: 639px) {
+  .br-title {
+    top: auto;
+    bottom: 6px;
+    width: 100%;
+    transform: translateX(-50%);
+  }
+}
+.br-seg {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.25rem;
+  border-radius: 0.9rem;
+  background: var(--color-bg);
+  padding: 0.25rem;
+}
+.br-seg button {
+  height: 40px;
+  border-radius: 0.7rem;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--color-muted);
+  transition:
+    background-color 0.2s,
+    color 0.2s;
+}
+.br-seg button:hover {
+  color: var(--color-fg);
+}
+.br-seg .br-seg-on {
+  background: var(--color-raise2);
+  color: var(--color-fg);
+  box-shadow: inset 0 0 0 1px var(--color-edge);
+}
+.br-down:hover {
+  transform: translate(-50%, -50%);
+  background: var(--color-raise2);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .trade-title,
+  .br-sky,
+  .br-worlds,
+  .br-halo,
+  .br-name,
+  .trade-sub,
+  .trade-rule,
+  .trade-arrive,
+  .trade-row,
+  .seal-orbit,
+  .seal-orbit *,
+  .swap-slip-menu {
+    animation: none !important;
+  }
+  .seal-orbit-dot {
+    display: none;
+  }
+}

@@ -541,7 +541,7 @@ function useActiveSection() {
 
 function Section({ id, title, children }: { id: string; title: string; children: ReactNode }) {
   return (
-    <section id={id} className="card scroll-mt-24 p-5 sm:p-6" aria-labelledby={`${id}-title`}>
+    <section id={id} className="reveal card scroll-mt-24 p-5 sm:p-6" aria-labelledby={`${id}-title`}>
       <h2 id={`${id}-title`} className="text-[19px] font-semibold tracking-[-0.015em]">
         {title}
       </h2>

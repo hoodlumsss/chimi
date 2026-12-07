@@ -5,6 +5,7 @@ import { fmtPoints, useHouses, usePoints } from "@/lib/chimi/rewards";
 import { useChimi } from "@/components/chimi/provider";
 import { FoundHouseDialog } from "@/components/chimi/found-house";
 import { HouseSeal } from "@/components/chimi/house-seal";
+import { LiveNumber } from "@/components/chimi/motion";
 import { IconChevronRight, IconPlus } from "@/components/chimi/icons";
 import { SectionLabel, Skeleton } from "@/components/chimi/rewards-bits";
 import { Empty } from "@/components/chimi/ui";
@@ -117,8 +118,8 @@ function HousesPage() {
                 <span className="text-right">Season</span>
               </div>
               <ol>
-                {scores.map((s) => (
-                  <li key={s.house.tag}>
+                {scores.map((s, i) => (
+                  <li key={s.house.tag} style={{ ["--i" as string]: i }}>
                     <Link
                       to="/houses/$tag"
                       params={{ tag: s.house.tag }}
@@ -126,7 +127,9 @@ function HousesPage() {
                     >
                       <span className={`num text-sm ${s.rank <= 3 ? "font-semibold text-gold" : "text-faint"}`}>{s.rank}</span>
                       <span className="flex min-w-0 items-center gap-3.5">
-                        <HouseSeal seal={s.house.seal} ink={s.house.ink} image={s.house.image} size={46} />
+                        <span className="seal-stamp">
+                          <HouseSeal seal={s.house.seal} ink={s.house.ink} image={s.house.image} size={46} />
+                        </span>
                         <span className="min-w-0">
                           <span className="flex min-w-0 items-center gap-2">
                             <span className="truncate text-base font-medium">{s.house.name}</span>
@@ -145,14 +148,16 @@ function HousesPage() {
                       </span>
                       <span className="hidden items-center gap-2 sm:flex">
                         <span className="h-1.5 w-12 overflow-hidden rounded-full bg-raise2">
-                          <span className="block h-full rounded-full bg-gold/80" style={{ width: `${(s.members.length / MAX_MEMBERS) * 100}%` }} />
+                          <span className="fill-grow block h-full rounded-full bg-gold/80" style={{ width: `${(s.members.length / MAX_MEMBERS) * 100}%`, ["--i" as string]: i }} />
                         </span>
                         <span className="text-sm text-muted tabular-nums">
                           {s.members.length}/{MAX_MEMBERS}
                         </span>
                       </span>
-                      <span className="hidden text-right text-sm text-muted tabular-nums sm:block">{s.live > 0 ? `+${fmtPoints(s.live)}` : "—"}</span>
-                      <span className="text-right text-[15px] font-semibold tabular-nums">{fmtPoints(s.season)}</span>
+                      <span className="hidden text-right text-sm text-muted tabular-nums sm:block">{s.live > 0 ? <LiveNumber value={s.live} format={(n) => `+${fmtPoints(Math.round(n))}`} countUp /> : "—"}</span>
+                      <span className="text-right text-[15px] font-semibold tabular-nums">
+                        <LiveNumber value={s.season} format={(n) => fmtPoints(Math.round(n))} countUp />
+                      </span>
                     </Link>
                   </li>
                 ))}
@@ -172,7 +177,7 @@ function HousesPage() {
                 ["가주", "The head", "The founder heads the house: sets its seal (a stamp or a picture) and motto, chooses whether anyone can join or each one needs their yes, and can remove members. If the head leaves, the longest-standing member takes over."],
               ] as const
             ).map(([ko, title, body]) => (
-              <div key={title} className="card p-5">
+              <div key={title} className="reveal reveal-step card p-5">
                 <p className="font-serif text-lg text-gold">{ko}</p>
                 <p className="mt-2 text-[17px] font-semibold tracking-[-0.01em]">{title}</p>
                 <p className="mt-1.5 text-sm leading-relaxed text-muted">{body}</p>

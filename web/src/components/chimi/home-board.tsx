@@ -1,5 +1,5 @@
 import { Link } from "@tanstack/react-router";
-import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import {
   DEFAULT_SORT,
   FILTERS,
@@ -26,6 +26,7 @@ import { xHandleOf } from "@/lib/chimi/x-rules";
 import { DevLockedTag } from "@/components/chimi/creator-lock";
 import { QuickAmount, QuickBuy } from "@/components/chimi/feed-rows";
 import { IconCheck, IconClose, IconGlobe, IconGrid, IconList, IconPlus, IconSearch, IconSliders, IconTelegram, IconX } from "@/components/chimi/icons";
+import { LiveNumber, useFlip, useHits } from "@/components/chimi/motion";
 import { LivePill } from "@/components/chimi/stream";
 import { TokenArt, TokenLogo } from "@/components/chimi/token-logo";
 import { Change, Seg, Sparkline } from "@/components/chimi/ui";
@@ -143,6 +144,16 @@ export function PairsBoard({ coins, stats, images, byPool, burned, links, offici
   );
   const listed = useMemo(() => sortBoard(rows.filter((r) => inFilter(r, filter, { now, live, locked }) && matchesQuery(r, query)), sort), [rows, filter, query, sort, now, live, locked]);
   const page = listed.slice(0, shown);
+  // A row whose coin just traded lights up green or red; rows that change places glide there.
+  const hits = useHits(
+    useMemo(() => rows.map((r) => ({ id: r.token, stamp: r.last ? `${r.last.time}:${r.last.eth}:${r.last.buy}` : undefined, tone: r.last?.buy ? "buy" : "sell" })), [rows]),
+    !waiting && tradesReady,
+  );
+  const listBox = useRef<HTMLUListElement>(null);
+  const gridBox = useRef<HTMLUListElement>(null);
+  const order = page.map((r) => r.token).join(",");
+  useFlip(listBox, view === "list" ? order : "");
+  useFlip(gridBox, view === "grid" ? order : "");
   const creators = useMemo(() => [...new Set(page.map((r) => r.coin.creator.toLowerCase()))], [page]);
   const profiles = useProfiles(creators, known);
   const byOf = (row: Row) => {
@@ -281,13 +292,13 @@ export function PairsBoard({ coins, stats, images, byPool, burned, links, offici
           ))}
         </ul>
       ) : (
-        <ul>
+        <ul ref={listBox}>
           {page.map((row) => {
             const pending = !row.coin.preview && !tradesReady && row.stats.volEth === undefined;
             const token = row.token;
             const isNew = row.born !== undefined && now - row.born < DAY;
             return (
-              <li key={row.coin.token} className="pair-item border-b border-line/60 last:border-0">
+              <li key={row.coin.token} data-flip={token} data-hit={hits[token]} className="pair-item border-b border-line/60 last:border-0">
                 <div className="pairs-grid">
                   <span className="pg-pair">
                     <Link to="/coin/$address" params={{ address: row.coin.token }} className="pair-name" aria-label={`${row.coin.name} ($${row.coin.symbol})`}>
@@ -321,12 +332,12 @@ export function PairsBoard({ coins, stats, images, byPool, burned, links, offici
                     <Socials links={links?.[token]} name={row.coin.name} />
                   </span>
                   <span className="text-right">
-                    <span className="num block text-[15px] font-semibold">{usd(row.stats.capEth)}</span>
+                    <LiveNumber value={row.stats.capEth} format={usd} className="num block text-[15px] font-semibold" />
                     <span className="pg-chg-inline text-[12.5px]">{pending ? null : <Change value={row.stats.change} />}</span>
                   </span>
                   <span className="pg-chg text-right text-[14px]">{pending ? <Dots /> : <Change value={row.stats.change} />}</span>
                   <span className={`pg-burn num text-right text-[14px] ${row.burned ? "text-fg" : "text-muted"}`}>{row.coin.preview ? "—" : burnedText(row.burned)}</span>
-                  <span className="pg-vol num text-right text-[14px] text-muted">{row.coin.preview ? "—" : pending ? <Dots /> : usd(row.stats.volEth)}</span>
+                  <span className="pg-vol num text-right text-[14px] text-muted">{row.coin.preview ? "—" : pending ? <Dots /> : <LiveNumber value={row.stats.volEth} format={usd} />}</span>
                   <span className="pg-last num text-right text-[13px] text-muted">
                     {row.last ? (
                       <>
@@ -375,7 +386,7 @@ export function PairsBoard({ coins, stats, images, byPool, burned, links, offici
 
   const grid = (
     <>
-      <ul className="coin-grid">
+      <ul ref={gridBox} className="coin-grid">
         {waiting
           ? Array.from({ length: 10 }, (_, i) => (
               <li key={i} className="coin-card" aria-hidden>
@@ -392,7 +403,7 @@ export function PairsBoard({ coins, stats, images, byPool, burned, links, offici
               const pending = !row.coin.preview && !tradesReady && row.stats.volEth === undefined;
               const isNew = row.born !== undefined && now - row.born < DAY;
               return (
-                <li key={row.coin.token} className="coin-card">
+                <li key={row.coin.token} data-flip={token} data-hit={hits[token]} className="coin-card">
                   <div className="coin-card-art">
                     <TokenArt symbol={row.coin.symbol} image={row.image} />
                     <span className="coin-card-tags">
@@ -418,7 +429,7 @@ export function PairsBoard({ coins, stats, images, byPool, burned, links, offici
                     <div className="coin-card-line num">
                       <span className="min-w-0 truncate">
                         <span className="text-faint">MC </span>
-                        <span className="font-semibold text-fg">{usd(row.stats.capEth)}</span>
+                        <LiveNumber value={row.stats.capEth} format={usd} className="font-semibold text-fg" />
                       </span>
                       <span className={`shrink-0 ${row.burned ? "text-fg" : "text-muted"}`} title="Share of the supply burned">
                         🔥 {row.coin.preview ? "—" : burnedText(row.burned)}
@@ -627,10 +638,10 @@ function ActivityStrip({
 function BoardStats({ rows, usd, waiting, ready }: { rows: Row[]; usd: (eth: number | undefined) => string; waiting: boolean; ready: boolean }) {
   const top = useMemo(() => highlights(rows), [rows]);
   const panels: { key: string; title: string; sub: string; list: Row[]; value: (row: Row) => ReactNode; empty: string; needsTrades: boolean }[] = [
-    { key: "biggest", title: "Biggest", sub: "market cap", list: top.biggest, value: (r) => usd(r.capEth), empty: "Nothing has launched yet.", needsTrades: false },
-    { key: "volume", title: "Top volume", sub: "24h", list: top.volume, value: (r) => usd(r.volEth), empty: "No trades in the last day.", needsTrades: true },
+    { key: "biggest", title: "Biggest", sub: "market cap", list: top.biggest, value: (r) => <LiveNumber value={r.capEth} format={usd} />, empty: "Nothing has launched yet.", needsTrades: false },
+    { key: "volume", title: "Top volume", sub: "24h", list: top.volume, value: (r) => <LiveNumber value={r.volEth} format={usd} />, empty: "No trades in the last day.", needsTrades: true },
     { key: "gainers", title: "Top gainers", sub: "24h", list: top.gainers, value: (r) => <Change value={r.change} />, empty: "No coin is up over 24h.", needsTrades: true },
-    { key: "hot", title: "Hot now", sub: "trades, last 1h", list: top.hot, value: (r) => r.hour.toLocaleString("en-US"), empty: "No trades in the last hour.", needsTrades: true },
+    { key: "hot", title: "Hot now", sub: "trades, last 1h", list: top.hot, value: (r) => <LiveNumber value={r.hour} format={(n) => Math.round(n).toLocaleString("en-US")} />, empty: "No trades in the last hour.", needsTrades: true },
   ];
   return (
     <div className="board-stats">
@@ -652,22 +663,31 @@ function BoardStats({ rows, usd, waiting, ready }: { rows: Row[]; usd: (eth: num
           ) : p.list.length === 0 ? (
             <p className="mt-2.5 text-[13px] text-faint">{p.empty}</p>
           ) : (
-            <ol className="mt-1.5">
-              {p.list.map((row, i) => (
-                <li key={row.token}>
-                  <Link to="/coin/$address" params={{ address: row.coin.token }} className="stat-row stat-link">
-                    <span className="stat-rank num w-3 shrink-0 text-[12.5px] text-faint">{i + 1}</span>
-                    <TokenLogo symbol={row.coin.symbol} image={row.image} size={24} shape="rounded" ring={false} />
-                    <span className="min-w-0 truncate text-[14px] font-semibold">{row.coin.symbol}</span>
-                    <span className="num ml-auto shrink-0 text-[13.5px]">{p.value(row)}</span>
-                  </Link>
-                </li>
-              ))}
-            </ol>
+            <StatList list={p.list} value={p.value} />
           )}
         </section>
       ))}
     </div>
+  );
+}
+
+/** One panel's short list; when its order changes, the coins slide to their new places. */
+function StatList({ list, value }: { list: Row[]; value: (row: Row) => ReactNode }) {
+  const box = useRef<HTMLOListElement>(null);
+  useFlip(box, list.map((r) => r.token).join(","));
+  return (
+    <ol ref={box} className="mt-1.5">
+      {list.map((row, i) => (
+        <li key={row.token} data-flip={row.token}>
+          <Link to="/coin/$address" params={{ address: row.coin.token }} className="stat-row stat-link">
+            <span className="stat-rank num w-3 shrink-0 text-[12.5px] text-faint">{i + 1}</span>
+            <TokenLogo symbol={row.coin.symbol} image={row.image} size={24} shape="rounded" ring={false} />
+            <span className="min-w-0 truncate text-[14px] font-semibold">{row.coin.symbol}</span>
+            <span className="num ml-auto shrink-0 text-[13.5px]">{value(row)}</span>
+          </Link>
+        </li>
+      ))}
+    </ol>
   );
 }
 

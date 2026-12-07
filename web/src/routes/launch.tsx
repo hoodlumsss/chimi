@@ -1,7 +1,7 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useEffect, useState, type ReactNode } from "react";
 import { formatEther, parseEther } from "viem";
-import { POOL_FEE, factoryAbi, giwaChain } from "@/lib/chimi/chain";
+import { POOL_FEE, factoryAbi } from "@/lib/chimi/chain";
 import { publicClient } from "@/lib/chimi/client";
 import { ethText, money } from "@/lib/chimi/format";
 import { useEthUsd } from "@/lib/chimi/live";
@@ -12,7 +12,7 @@ import { saveTokenMeta, shrinkImage } from "@/lib/chimi/meta";
 import { publishTokenProfile, refreshTokenProfiles } from "@/lib/chimi/token-image";
 import { IconCheck, IconClose, IconImage, IconLock, IconPlus, IconTelegram, IconX } from "@/components/chimi/icons";
 import { useChimi } from "@/components/chimi/provider";
-import { toast } from "@/components/chimi/toast";
+import { LaunchMoment } from "@/components/chimi/launch-moment";
 import { TokenArt } from "@/components/chimi/token-logo";
 import { Note, PageHead } from "@/components/chimi/ui";
 import { NETWORK } from "@/lib/chimi/network";
@@ -43,6 +43,13 @@ function LaunchPage() {
   const { account, connect, deployment, live, createCoin, signMessage, loading } = useChimi();
   const navigate = useNavigate();
   const ethUsd = useEthUsd();
+  const [launched, setLaunched] = useState<{ token: string; symbol: string; name: string; image?: string }>();
+  // In development, /launch?moment shows the launch moment with a made-up coin, to look at it without launching.
+  useEffect(() => {
+    if (import.meta.env.DEV && new URLSearchParams(window.location.search).has("moment")) {
+      setLaunched({ token: "0x0000000000000000000000000000000000000000", symbol: "RIDGE", name: "Ridge Coin" });
+    }
+  }, []);
   const [name, setName] = useState("");
   const [symbol, setSymbol] = useState("");
   const [description, setDescription] = useState("");
@@ -178,8 +185,8 @@ function LaunchPage() {
       }
       setKind("good");
       setNote(`${symbol.trim()} is in its pool.`);
-      toast({ kind: "good", title: `${symbol.trim()} is live`, body: "Its pool is open and locked. Trading starts now.", href: `${giwaChain.blockExplorers.default.url}/address/${token}`, linkLabel: "View contract" });
-      await navigate({ to: "/coin/$address", params: { address: token } });
+      // The seal goes on (launch-moment.tsx), then the coin's page.
+      setLaunched({ token, symbol: symbol.trim(), name: name.trim(), image });
     } catch (err) {
       setKind("bad");
       setNote(short(err));
@@ -221,6 +228,18 @@ function LaunchPage() {
 
   return (
     <main className="page pt-4 pb-16">
+      {launched ? (
+        <LaunchMoment
+          token={launched.token}
+          symbol={launched.symbol}
+          name={launched.name}
+          image={launched.image}
+          onOpen={() => {
+            if (/^0x0{40}$/.test(launched.token)) setLaunched(undefined);
+            else void navigate({ to: "/coin/$address", params: { address: launched.token } });
+          }}
+        />
+      ) : null}
       <PageHead eyebrow={NETWORK.name} title="Launch a coin">
         One transaction mints a billion tokens straight into a locked pool against ETH. No bonding curve, nothing to graduate, tradable from the first block.
       </PageHead>

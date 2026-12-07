@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { formatEther, parseEther } from "viem";
 import { POOL_FEE, erc20Abi, giwaChain } from "@/lib/chimi/chain";
 import { publicClient } from "@/lib/chimi/client";
-import { amountText, compactUsd, ethText } from "@/lib/chimi/format";
+import { amountText, compactCount, compactUsd, ethText } from "@/lib/chimi/format";
 import { SUPPLY, coinStats, useEthUsd, useSwaps } from "@/lib/chimi/live";
 import { estimatedOut, feeLabel, short, wethPerToken, type Coin } from "@/lib/chimi/market";
 import { useRecentCoins } from "@/lib/chimi/recent-coins";
@@ -13,6 +13,8 @@ import { IconArrowDown, IconChevronDown, IconExternal, IconSearch, IconSliders }
 import { useChimi } from "@/components/chimi/provider";
 import { CoinPanel, PopularCoins, RecentCoins, SealOrbit, TradeHead } from "@/components/chimi/swap-side";
 import { toast } from "@/components/chimi/toast";
+import { LiveNumber } from "@/components/chimi/motion";
+import { DoneFloat, DoneLabel, numberToWei, useTradeDone, weiToNumber } from "@/components/chimi/trade-done";
 import { EthLogo, TokenLogo } from "@/components/chimi/token-logo";
 import { Modal, Note } from "@/components/chimi/ui";
 import { NETWORK } from "@/lib/chimi/network";
@@ -48,6 +50,7 @@ function SwapPage() {
   const [busy, setBusy] = useState(false);
   const [reload, setReload] = useState(0);
   const [recent, addRecent] = useRecentCoins();
+  const [done, markDone] = useTradeDone();
   const ticketRef = useRef<HTMLDivElement>(null);
 
   const coin = useMemo(() => (token ? coins.find((c) => c.token.toLowerCase() === token) : undefined), [coins, token]);
@@ -136,7 +139,10 @@ function SwapPage() {
       setBusy(true);
       setKind("");
       setNote(payEth ? "Confirm in your wallet." : "Approve, then confirm the sale in your wallet.");
+      // What the trade brings in, about (the quote), for the number that floats up when it lands.
+      const got = payEth ? `+${compactCount(Number(quote) / 1e18)} ${coin.symbol}` : `+${ethText(Number(quote) / 1e18)} ETH`;
       const hash = await trade(coin, payEth ? "buy" : "sell", amount.trim(), minOut);
+      markDone(payEth ? "buy" : "sell", got);
       setKind("good");
       setNote(payEth ? "Bought." : "Sold. The ETH is in your wallet.");
       toast({
@@ -241,7 +247,7 @@ function SwapPage() {
                 </div>
                 <p className="num mt-1 h-[18px] text-[13px] text-muted">{payUsd ?? ""}</p>
                 <div className="mt-3 flex items-center justify-between gap-3">
-                  <span className="num text-[13px] text-muted">{payBal === undefined ? "" : `Balance ${amountText(payBal)}`}</span>
+                  <span className="num text-[13px] text-muted">{payBal === undefined ? "" : <>Balance <LiveNumber value={weiToNumber(payBal)} format={(n) => amountText(numberToWei(n))} /></>}</span>
                   <div className="flex gap-1.5">
                     {PERCENTS.map(([p, text]) => (
                       <button key={p} type="button" disabled={payBal === undefined} onClick={() => percent(p)} className="swap-pct">
@@ -264,7 +270,7 @@ function SwapPage() {
                 </div>
                 <p className="num mt-1 h-[18px] text-[13px] text-muted">{recvUsd ?? ""}</p>
                 <div className="mt-3 flex items-center justify-between gap-3 text-[13px] text-muted">
-                  <span className="num">{recvBal === undefined ? "" : `Balance ${amountText(recvBal)}`}</span>
+                  <span className="num">{recvBal === undefined ? "" : <>Balance <LiveNumber value={weiToNumber(recvBal)} format={(n) => amountText(numberToWei(n))} /></>}</span>
                   <span>Same wallet</span>
                 </div>
               </div>
@@ -280,10 +286,19 @@ function SwapPage() {
               </div>
             ) : null}
 
-            <button type="button" disabled={busy || (!!coin && (!tradable || lacking))} onClick={() => void submit()} className={`btn btn-xl mt-3 w-full ${ready || (!!coin && !account) ? "btn-primary" : "btn-secondary"}`}>
-              {busy ? <span className="spinner" aria-hidden /> : null}
-              {label}
-            </button>
+            <div className="relative mt-3">
+              <button type="button" disabled={busy || (!!coin && (!tradable || lacking))} onClick={() => void submit()} className={`btn btn-xl w-full ${done ? "btn-done" : ready || (!!coin && !account) ? "btn-primary" : "btn-secondary"}`}>
+                {done ? (
+                  <DoneLabel side={done.side} />
+                ) : (
+                  <>
+                    {busy ? <span className="spinner" aria-hidden /> : null}
+                    {label}
+                  </>
+                )}
+              </button>
+              <DoneFloat done={done} />
+            </div>
             <Note kind={kind} className="mt-2.5 text-center">
               {note}
             </Note>

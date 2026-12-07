@@ -5,6 +5,7 @@ import { compactUsd, tokenUsd } from "@/lib/chimi/format";
 import { feeLabel, type Coin } from "@/lib/chimi/market";
 import type { Popular } from "@/lib/chimi/swap-rules";
 import type { CoinStats } from "@/lib/chimi/live";
+import { LiveNumber } from "@/components/chimi/motion";
 import { TokenLogo } from "@/components/chimi/token-logo";
 
 /*
@@ -105,10 +106,10 @@ export function DayChange({ change, known = true }: { change?: number; known?: b
 export function CoinPanel({ coin, image, stats, ethUsd }: { coin: Coin; image?: string; stats?: CoinStats; ethUsd?: number }) {
   const holders = useHolderCount(coin.preview ? undefined : coin.token);
   const usd = (eth: number | undefined) => (eth === undefined ? "—" : ethUsd ? compactUsd(eth * ethUsd) : `${eth.toPrecision(3)} ETH`);
-  const price = stats && ethUsd ? tokenUsd(stats.priceEth * ethUsd) : "—";
-  const rows: [string, string][] = [
-    ["Market cap", usd(stats?.capEth)],
-    ["24h volume", stats?.volEth === undefined ? "—" : usd(stats.volEth)],
+  const price = stats && ethUsd ? <LiveNumber value={stats.priceEth} format={(eth) => tokenUsd(eth * ethUsd)} /> : "—";
+  const rows: [string, ReactNode][] = [
+    ["Market cap", <LiveNumber key="cap" value={stats?.capEth} format={usd} />],
+    ["24h volume", stats?.volEth === undefined ? "—" : <LiveNumber key="vol" value={stats.volEth} format={usd} />],
     ["Holders", holders === undefined ? "—" : holders.toLocaleString("en-US")],
     ["Bought with", "ETH"],
     ["Coin fee", feeLabel(coin.fee)],

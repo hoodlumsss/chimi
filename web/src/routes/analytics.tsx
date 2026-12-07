@@ -5,6 +5,7 @@ import { useEthUsd } from "@/lib/chimi/live";
 import { loadLaunchWindow, loadSwapWindow, type Coin, type Launch, type PoolSwap } from "@/lib/chimi/market";
 import { useTokenImages } from "@/lib/chimi/token-image";
 import { BarChart } from "@/components/chimi/charts";
+import { LiveNumber } from "@/components/chimi/motion";
 import { useChimi } from "@/components/chimi/provider";
 import { TokenLogo } from "@/components/chimi/token-logo";
 import { Empty, PageHead } from "@/components/chimi/ui";
@@ -139,10 +140,10 @@ function AnalyticsPage() {
       ) : null}
 
       <div className="mt-8 grid grid-cols-2 gap-4 lg:grid-cols-4">
-        <Tile label={`${DAYS}-day volume`} value={cash(total)} sub={`${trades.toLocaleString("en-US")} trades`} wait={loading} />
-        <Tile label="24h volume" value={cash(dayVolume)} sub="Across every pool" wait={loading} />
-        <Tile label="Coins launched" value={booting ? "—" : live.length.toLocaleString("en-US")} sub={`${counts.reduce((a, b) => a + b, 0)} in the last ${DAYS} days`} wait={booting} />
-        <Tile label="Traders" value={traders.toLocaleString("en-US")} sub={`Wallets that traded in ${DAYS} days`} wait={loading} />
+        <Tile label={`${DAYS}-day volume`} value={<LiveNumber value={total} format={cash} countUp />} sub={`${trades.toLocaleString("en-US")} trades`} wait={loading} />
+        <Tile label="24h volume" value={<LiveNumber value={dayVolume} format={cash} countUp />} sub="Across every pool" wait={loading} />
+        <Tile label="Coins launched" value={booting ? "—" : <LiveNumber value={live.length} format={whole} countUp flash={false} />} sub={`${counts.reduce((a, b) => a + b, 0)} in the last ${DAYS} days`} wait={booting} />
+        <Tile label="Traders" value={<LiveNumber value={traders} format={whole} countUp flash={false} />} sub={`Wallets that traded in ${DAYS} days`} wait={loading} />
       </div>
 
       <div className="mt-5 grid gap-5 lg:grid-cols-2">
@@ -175,7 +176,7 @@ function AnalyticsPage() {
                         <span className="num text-sm font-medium">{cash(row.eth)}</span>
                       </span>
                       <span className="mt-1.5 block h-1.5 overflow-hidden rounded-full bg-raise2">
-                        <span className="block h-full rounded-full bg-gold" style={{ width: `${Math.max(2, (row.eth / topMax) * 100)}%` }} />
+                        <span className="fill-grow block h-full rounded-full bg-gold" style={{ width: `${Math.max(2, (row.eth / topMax) * 100)}%`, ["--i" as string]: i }} />
                       </span>
                     </span>
                   </Link>
@@ -188,6 +189,8 @@ function AnalyticsPage() {
     </main>
   );
 }
+
+const whole = (n: number) => Math.round(n).toLocaleString("en-US");
 
 function Tile({ label, value, sub, wait }: { label: string; value: ReactNode; sub: string; wait?: boolean }) {
   return (

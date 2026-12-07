@@ -15,6 +15,7 @@ import { PairMark } from "@/components/chimi/pair-mark";
 import { useChimi } from "@/components/chimi/provider";
 import { toast } from "@/components/chimi/toast";
 import { Empty, PageHead } from "@/components/chimi/ui";
+import { LiveNumber } from "@/components/chimi/motion";
 import { pageMeta } from "@/lib/chimi/share-rules";
 import { NETWORK } from "@/lib/chimi/network";
 
@@ -271,10 +272,10 @@ function PoolsPage() {
       </PageHead>
 
       <div className="mt-8 grid gap-4 sm:grid-cols-3">
-        <Metric label="Your liquidity" value={account ? money(liqUsd) : "$0.00"} dim={!account} />
+        <Metric label="Your liquidity" value={account ? <LiveNumber value={liqUsd} format={money} countUp /> : "$0.00"} dim={!account} />
         <Metric
           label="Unclaimed fees"
-          value={account ? money(feeUsd) : "$0.00"}
+          value={account ? <LiveNumber value={feeUsd} format={money} countUp /> : "$0.00"}
           dim={!account}
           gold={feeUsd > 0}
           action={
@@ -289,6 +290,12 @@ function PoolsPage() {
       {held.length === 0 ? (
         <div className="card relative mt-4 overflow-hidden">
           <div className="pointer-events-none absolute -bottom-24 -left-10 size-72 rounded-full bg-[radial-gradient(closest-side,rgba(227,184,102,.1),transparent)]" />
+          {/* Slow rings spreading on still water behind the empty state's mark. */}
+          <span aria-hidden className="pond-ripple">
+            <i />
+            <i />
+            <i />
+          </span>
           <Empty
             mark="유동성"
             title="No positions yet"
@@ -440,7 +447,7 @@ function Cell({ value, strong, muted, tone, last }: { value: string; strong?: bo
   return <span className={`num py-4 pr-4 text-right whitespace-nowrap ${last ? "pr-5" : ""} ${strong ? "font-medium" : ""} ${muted ? "text-muted" : ""} ${tone ?? ""}`}>{value}</span>;
 }
 
-function Metric({ label, value, dim, gold, action }: { label: string; value: string; dim?: boolean; gold?: boolean; action?: ReactNode }) {
+function Metric({ label, value, dim, gold, action }: { label: string; value: ReactNode; dim?: boolean; gold?: boolean; action?: ReactNode }) {
   return (
     <div className="card px-5 py-5 sm:px-6">
       <div className="flex h-8 items-center justify-between text-sm text-muted">

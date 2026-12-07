@@ -65,6 +65,7 @@ function PointsPage() {
             </p>
           </div>
           <div className="card flex items-center gap-5 px-5 py-3.5">
+            <DayLantern progress={endsIn === null ? null : 1 - endsIn / 86_400_000} />
             <div>
               <div className="text-xs text-muted">Today’s pool</div>
               <div className="num text-xl font-semibold tracking-[-0.02em]">{fmtPoints(DAILY_POOL)}</div>
@@ -411,5 +412,41 @@ function Leagues({ points }: { points: Points | null }) {
         </ul>
       </div>
     </div>
+  );
+}
+
+/**
+ * How far through the Seoul day it is: a ring that fills as the day goes, with a lantern inside rising from the
+ * bottom to the top and flickering. At midnight the pool is shared out and the lantern starts again from the ground.
+ */
+function DayLantern({ progress }: { progress: number | null }) {
+  const p = progress === null ? 0 : Math.min(1, Math.max(0, progress));
+  const r = 19;
+  const around = 2 * Math.PI * r;
+  return (
+    <svg aria-hidden viewBox="0 0 48 48" width="48" height="48" className="day-lantern shrink-0">
+      <circle cx="24" cy="24" r={r} fill="none" stroke="var(--color-line)" strokeWidth="3" />
+      <circle
+        cx="24"
+        cy="24"
+        r={r}
+        fill="none"
+        stroke="var(--color-gold)"
+        strokeWidth="3"
+        strokeLinecap="round"
+        strokeDasharray={around}
+        strokeDashoffset={around * (1 - p)}
+        transform="rotate(-90 24 24)"
+        className="day-lantern-ring"
+      />
+      <g style={{ transform: `translateY(${(0.5 - p) * 16}px)` }} className="day-lantern-rise">
+        <g className="day-lantern-glow">
+          <circle cx="24" cy="24" r="7.5" fill="rgba(255,190,110,.28)" />
+          <rect x="20" y="19" width="8" height="10" rx="3" fill="#f0a35c" />
+          <rect x="21.2" y="20.2" width="5.6" height="7.6" rx="2.2" fill="#ffd59a" />
+          <rect x="22" y="17.6" width="4" height="1.6" rx=".8" fill="#8a4b22" />
+        </g>
+      </g>
+    </svg>
   );
 }

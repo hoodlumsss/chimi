@@ -91,6 +91,9 @@ function merge(token: string): ResolvedMeta | null {
   };
 }
 
+/** True once the page has hydrated: pages opened after that can show the profiles already read on their first render. */
+let hydrated = false;
+
 /**
  * Profiles (picture, description, links) for a list of tokens, keyed by lowercase address.
  * Shared profiles come from /api/token-meta; the launching browser's local copy fills any gaps.
@@ -98,8 +101,11 @@ function merge(token: string): ResolvedMeta | null {
 export function useTokenProfiles(tokens: readonly string[]) {
   const key = useMemo(() => [...new Set(tokens.map((t) => t.toLowerCase()))].sort().join(","), [tokens]);
   const [tick, setTick] = useState(0);
-  const [mounted, setMounted] = useState(false);
+  // A page opened from another (a coin from the board) has its pictures on its first frame, so a picture carried in
+  // from the board lands on a picture.
+  const [mounted, setMounted] = useState(hydrated);
   useEffect(() => {
+    hydrated = true;
     setMounted(true);
     const fn = () => setTick((n) => n + 1);
     listeners.add(fn);

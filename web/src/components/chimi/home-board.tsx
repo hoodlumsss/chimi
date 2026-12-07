@@ -4,7 +4,6 @@ import {
   DEFAULT_SORT,
   FILTERS,
   SORTS,
-  highlights,
   hourTrades,
   inFilter,
   matchesQuery,
@@ -29,13 +28,14 @@ import { IconCheck, IconClose, IconGlobe, IconGrid, IconList, IconPlus, IconSear
 import { LiveNumber, useFlip, useHits } from "@/components/chimi/motion";
 import { LivePill } from "@/components/chimi/stream";
 import { TokenArt, TokenLogo } from "@/components/chimi/token-logo";
+import { Trending } from "@/components/chimi/trending";
 import { Change, Seg, Sparkline } from "@/components/chimi/ui";
 
 /*
- * The home page's board: every coin on Chimi. On top, a strip of the live trades and four short lists (the biggest
- * coins, the day's volume, the day's gainers, the last hour's busiest). Under them a bar to filter, search and sort
- * the board, and to show it as a list (the default) or as a grid of coin cards. Each list row is one press from a buy;
- * a card carries the same buy button on its picture.
+ * The home page's board: every coin on Chimi. On top, Trending: the five coins trading most right now, with the
+ * latest trades (trending.tsx). Under it a bar to filter, search and sort the board, and to show it as a list (the
+ * default) or as a grid of coin cards. Each list row is one press from a buy; a card carries the same buy button on
+ * its picture.
  *
  * The list is a container: its columns come in as the board itself widens (.pairs-card in styles.css). On a phone
  * a row keeps the look it had before the grid came in: a round logo, the name over the ticker, market cap, the day's
@@ -468,10 +468,7 @@ export function PairsBoard({ coins, stats, images, byPool, burned, links, offici
       <h2 id="board-title" className="sr-only">
         Board
       </h2>
-      <div className="card board-top">
-        <ActivityStrip rows={rows} byPool={byPool} usd={usd} now={now} known={known} ready={!waiting && tradesReady} />
-        <BoardStats rows={rows} usd={usd} waiting={waiting} ready={tradesReady} />
-      </div>
+      <Trending rows={rows} byPool={byPool} usd={usd} now={now} waiting={waiting} ready={tradesReady} hits={hits} />
       {tools}
       {nothingYet ? (
         <div className="card px-4 py-12 text-center">
@@ -545,149 +542,6 @@ function ViewToggle({ view, onChange }: { view: BoardView; onChange: (view: Boar
         <span className="sr-only">List</span>
       </button>
     </div>
-  );
-}
-
-const keyOf = (swap: PoolSwap) => `${swap.tx}:${swap.index ?? 0}`;
-
-/**
- * The live strip over the board: every coin's trades from the last day, newest first, sliding past. A trade shows
- * the coin, buy or sell, what it was worth, who made it and when. It holds still under the pointer.
- */
-function ActivityStrip({
-  rows,
-  byPool,
-  usd,
-  now,
-  known,
-  ready,
-}: {
-  rows: Row[];
-  byPool: Record<string, PoolSwap[] | undefined>;
-  usd: (eth: number | undefined) => string;
-  now: number;
-  known?: Record<string, Profile>;
-  ready: boolean;
-}) {
-  const items = useMemo(() => {
-    const out: { row: Row; swap: PoolSwap }[] = [];
-    for (const row of rows) for (const swap of byPool[row.coin.pool.toLowerCase()] ?? []) if (now - swap.time < DAY) out.push({ row, swap });
-    return out.sort((a, b) => b.swap.time - a.swap.time || Number(b.swap.block - a.swap.block) || (b.swap.index ?? 0) - (a.swap.index ?? 0)).slice(0, 20);
-  }, [rows, byPool, now]);
-  const wallets = useMemo(() => [...new Set(items.map((i) => i.swap.recipient.toLowerCase()))], [items]);
-  const profiles = useProfiles(wallets, known);
-  const name = (wallet: string) => profiles[wallet]?.name?.replace(/\.up\.id$/, "") ?? shortWallet(wallet);
-  // A few trades sit still; more slide, as two copies end to end so the loop has no seam.
-  const moving = items.length > 3;
-
-  const line = (hidden: boolean) => (
-    <div className="ticker-row act-row" aria-hidden={hidden || undefined}>
-      {items.map(({ row, swap }) => {
-        const wallet = swap.recipient.toLowerCase();
-        const eth = Number(swap.ethAmount) / 1e18;
-        return (
-          <span key={keyOf(swap)} className={`act-item ${swap.buy ? "act-buy" : "act-sell"}`}>
-            <Link to="/coin/$address" params={{ address: row.coin.token }} tabIndex={hidden ? -1 : undefined} className="act-coin">
-              <TokenLogo symbol={row.coin.symbol} image={row.image} size={22} shape="rounded" ring={false} />
-              <span className="text-muted">{swap.buy ? "Buy" : "Sell"}</span>
-              <span className="font-semibold text-fg">{row.coin.symbol}</span>
-            </Link>
-            <span className={`num font-semibold ${swap.buy ? "text-ok" : "text-down"}`}>
-              {swap.buy ? "+" : "−"}
-              {usd(eth)}
-            </span>
-            <Link to="/u/$address" params={{ address: wallet }} tabIndex={hidden ? -1 : undefined} className="num text-muted hover:text-fg">
-              {name(wallet)}
-            </Link>
-            <span className="num text-faint">{ago(Math.max(0, now - swap.time))}</span>
-          </span>
-        );
-      })}
-    </div>
-  );
-
-  return (
-    <div className={`act-strip ${moving ? "ticker-moving" : ""}`} style={{ "--ticker-s": `${items.length * 5}s` } as CSSProperties}>
-      <span className="act-label">
-        <span className="live-dot text-ok" />
-        Live activity
-      </span>
-      {items.length === 0 ? (
-        ready ? (
-          <span className="act-quiet truncate">Quiet on GIWA: no trades in the last day.</span>
-        ) : (
-          <span className="act-quiet flex gap-6" aria-hidden>
-            <span className="skeleton h-4 w-44" />
-            <span className="skeleton h-4 w-44" />
-            <span className="skeleton h-4 w-44" />
-          </span>
-        )
-      ) : (
-        <div className={`ticker-window ${moving ? "" : "act-still"}`}>
-          <div className="ticker-track">
-            {line(false)}
-            {moving ? line(true) : null}
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
-
-/** The four short lists over the board. A row opens its coin. */
-function BoardStats({ rows, usd, waiting, ready }: { rows: Row[]; usd: (eth: number | undefined) => string; waiting: boolean; ready: boolean }) {
-  const top = useMemo(() => highlights(rows), [rows]);
-  const panels: { key: string; title: string; sub: string; list: Row[]; value: (row: Row) => ReactNode; empty: string; needsTrades: boolean }[] = [
-    { key: "biggest", title: "Biggest", sub: "market cap", list: top.biggest, value: (r) => <LiveNumber value={r.capEth} format={usd} />, empty: "Nothing has launched yet.", needsTrades: false },
-    { key: "volume", title: "Top volume", sub: "24h", list: top.volume, value: (r) => <LiveNumber value={r.volEth} format={usd} />, empty: "No trades in the last day.", needsTrades: true },
-    { key: "gainers", title: "Top gainers", sub: "24h", list: top.gainers, value: (r) => <Change value={r.change} />, empty: "No coin is up over 24h.", needsTrades: true },
-    { key: "hot", title: "Hot now", sub: "trades, last 1h", list: top.hot, value: (r) => <LiveNumber value={r.hour} format={(n) => Math.round(n).toLocaleString("en-US")} />, empty: "No trades in the last hour.", needsTrades: true },
-  ];
-  return (
-    <div className="board-stats">
-      {panels.map((p) => (
-        <section key={p.key} className="board-stat" aria-label={`${p.title}, ${p.sub}`}>
-          <header className="flex items-baseline justify-between gap-2">
-            <h3 className="truncate text-[14px] font-semibold">{p.title}</h3>
-            <span className="shrink-0 text-[12px] text-faint">{p.sub}</span>
-          </header>
-          {waiting || (p.needsTrades && !ready && p.list.length === 0) ? (
-            <ol aria-hidden className="mt-1.5">
-              {[0, 1, 2].map((i) => (
-                <li key={i} className="stat-row">
-                  <span className="skeleton size-6 shrink-0 rounded-md" />
-                  <span className="skeleton h-3.5 flex-1" />
-                </li>
-              ))}
-            </ol>
-          ) : p.list.length === 0 ? (
-            <p className="mt-2.5 text-[13px] text-faint">{p.empty}</p>
-          ) : (
-            <StatList list={p.list} value={p.value} />
-          )}
-        </section>
-      ))}
-    </div>
-  );
-}
-
-/** One panel's short list; when its order changes, the coins slide to their new places. */
-function StatList({ list, value }: { list: Row[]; value: (row: Row) => ReactNode }) {
-  const box = useRef<HTMLOListElement>(null);
-  useFlip(box, list.map((r) => r.token).join(","));
-  return (
-    <ol ref={box} className="mt-1.5">
-      {list.map((row, i) => (
-        <li key={row.token} data-flip={row.token}>
-          <Link to="/coin/$address" params={{ address: row.coin.token }} className="stat-row stat-link">
-            <span className="stat-rank num w-3 shrink-0 text-[12.5px] text-faint">{i + 1}</span>
-            <TokenLogo symbol={row.coin.symbol} image={row.image} size={24} shape="rounded" ring={false} />
-            <span className="min-w-0 truncate text-[14px] font-semibold">{row.coin.symbol}</span>
-            <span className="num ml-auto shrink-0 text-[13.5px]">{value(row)}</span>
-          </Link>
-        </li>
-      ))}
-    </ol>
   );
 }
 

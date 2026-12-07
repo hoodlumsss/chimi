@@ -1,5 +1,6 @@
 import { createRouter, type ErrorComponentProps } from "@tanstack/react-router";
 import { routeTree } from "./routeTree.gen";
+import { takeNavType } from "@/lib/chimi/coin-morph";
 
 function AppError({ error, reset }: ErrorComponentProps) {
   const message = error instanceof Error && error.message ? error.message : "Reloading usually fixes it.";
@@ -30,12 +31,13 @@ if (typeof document !== "undefined" && typeof document.startViewTransition === "
 
 export function getRouter() {
   // Hovering a link warms up its page, so the click feels instant. Pages cross-fade (styles.css) when the path
-  // changes; a page changing its own search params does not.
+  // changes; a page changing its own search params does not. A coin opened from the board is a "coin" change: its
+  // picture and name travel into the coin page (lib/chimi/coin-morph.ts).
   return createRouter({
     routeTree,
     defaultErrorComponent: AppError,
     defaultPreload: "intent",
     scrollRestoration: true,
-    defaultViewTransition: { types: ({ pathChanged }) => (pathChanged && document.visibilityState === "visible" ? ["page"] : false) },
+    defaultViewTransition: { types: ({ pathChanged }) => (pathChanged && document.visibilityState === "visible" ? [takeNavType()] : false) },
   });
 }

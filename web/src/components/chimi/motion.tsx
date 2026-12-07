@@ -53,7 +53,8 @@ export function LiveNumber({
     // Roll on from wherever the number is now, so a change mid-roll carries on smoothly (and an effect run twice
     // picks up where the first left off).
     const from = onScreen.current === undefined || !Number.isFinite(onScreen.current) ? (countUp ? 0 : value) : onScreen.current;
-    if (from === value || reducedMotion()) {
+    // A page in a background tab draws no frames, so there's nothing to roll for: show the number as it is.
+    if (from === value || reducedMotion() || document.hidden) {
       onScreen.current = value;
       setShown(value);
       return;
@@ -77,7 +78,17 @@ export function LiveNumber({
     onScreen.current = from;
     setShown(from);
     frame = requestAnimationFrame(step);
-    return () => cancelAnimationFrame(frame);
+    // A window the browser isn't drawing (hidden behind other windows) never gets a frame, and the number would sit at
+    // its starting point until someone looked. Land on the real value once the roll should long be over.
+    const landing = setTimeout(() => {
+      cancelAnimationFrame(frame);
+      onScreen.current = value;
+      setShown(value);
+    }, ms + 1500);
+    return () => {
+      cancelAnimationFrame(frame);
+      clearTimeout(landing);
+    };
   }, [value]);
 
   useEffect(() => () => clearTimeout(timer.current), []);

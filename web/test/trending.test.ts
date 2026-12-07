@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { dayVolume, newestTrades, trendingRows } from "../src/lib/chimi/trending-rules.ts";
+import { newestTrades, trendingRows } from "../src/lib/chimi/trending-rules.ts";
 
 const row = (token: string, facts: { volEth?: number; hour?: number; capEth?: number; order?: number; preview?: boolean } = {}) => ({
   token,
@@ -45,21 +45,24 @@ test("trending: preview coins are left out, ties keep the factory's order, the i
   assert.deepEqual(trendingRows([]), []);
 });
 
-test("day volume adds every coin's, counting unread ones as nothing", () => {
-  assert.equal(dayVolume([{ volEth: 1.5 }, { volEth: undefined }, { volEth: 0.25 }]), 1.75);
-  assert.equal(dayVolume([]), 0);
-});
-
-test("newest trades: the last day only, newest first by time, block, then place in the block", () => {
+test("newest trades: the last ten across the pad, newest first by time, block, then place in the block", () => {
   const t = (id: string, time: number, block: bigint, index?: number) => ({ id, swap: { time, block, index } });
-  const now = 100_000;
-  const items = [t("old", now - 90_000, 1n), t("a", now - 50, 10n, 0), t("b", now - 50, 10n, 2), t("c", now - 50, 11n), t("d", now - 10, 9n)];
+  const items = [t("old", 10, 1n), t("a", 950, 10n, 0), t("b", 950, 10n, 2), t("c", 950, 11n), t("d", 990, 9n)];
   assert.deepEqual(
-    newestTrades(items, now).map((i) => i.id),
+    newestTrades(items, 3).map((i) => i.id),
     ["d", "c", "b"],
   );
   assert.deepEqual(
-    newestTrades(items, now, 10).map((i) => i.id),
-    ["d", "c", "b", "a"],
+    newestTrades(items).map((i) => i.id),
+    ["d", "c", "b", "a", "old"],
+  );
+  const many = Array.from({ length: 14 }, (_, i) => t(`t${i}`, 1000 + i, BigInt(i)));
+  assert.deepEqual(
+    newestTrades(many).map((i) => i.id),
+    ["t13", "t12", "t11", "t10", "t9", "t8", "t7", "t6", "t5", "t4"],
+  );
+  assert.deepEqual(
+    items.map((i) => i.id),
+    ["old", "a", "b", "c", "d"],
   );
 });

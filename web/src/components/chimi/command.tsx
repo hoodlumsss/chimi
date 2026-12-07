@@ -6,7 +6,7 @@ import { shortAddr, wethPerToken } from "@/lib/chimi/market";
 import { useHouses } from "@/lib/chimi/rewards";
 import { useTokenImages } from "@/lib/chimi/token-image";
 import { HouseSeal } from "@/components/chimi/house-seal";
-import { IconBoard, IconBook, IconChart, IconHouse, IconPlus, IconPoints, IconPools, IconSearch, IconSwap, IconTraders } from "@/components/chimi/icons";
+import { IconBoard, IconBook, IconChart, IconHouse, IconLock, IconPlus, IconPoints, IconPools, IconSearch, IconSwap, IconTraders } from "@/components/chimi/icons";
 import { useChimi } from "@/components/chimi/provider";
 import { TokenLogo } from "@/components/chimi/token-logo";
 import { Blockie, Modal } from "@/components/chimi/ui";
@@ -25,10 +25,11 @@ const PAGES = [
   { to: "/", title: "Board", sub: "Every coin on Chimi", icon: IconBoard },
   { to: "/clubhouse", title: "Clubhouse", sub: "The feed and who to follow", icon: IconTraders },
   { to: "/launch", title: "Launch a coin", sub: "One transaction, straight into a locked pool", icon: IconPlus },
-  { to: "/swap", title: "Swap", sub: "Buy or sell any coin", icon: IconSwap },
+  { to: "/swap", title: "Swap", sub: "DEX: buy or sell any coin", icon: IconSwap },
+  { to: "/locks", title: "Locks", sub: "DEX: creators' first buys, locked", icon: IconLock },
   { to: "/pools", title: "Pools", sub: "Add liquidity and collect fees", icon: IconPools },
   { to: "/analytics", title: "Analytics", sub: "Volume and launches", icon: IconChart },
-  { to: "/points", title: "Points", sub: "The daily pool and the season board", icon: IconPoints },
+  { to: "/points", title: "Points", sub: "Houses: the daily pool and the season board", icon: IconPoints },
   { to: "/houses", title: "Houses", sub: "Trade under one seal", icon: IconHouse },
   { to: "/docs", title: "Docs", sub: "How Chimi works: fees, burns, points", icon: IconBook },
 ] as const;

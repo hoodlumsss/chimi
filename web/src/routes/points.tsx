@@ -25,6 +25,7 @@ import {
   duration,
   useNow,
 } from "@/components/chimi/rewards-bits";
+import { SectionTabs } from "@/components/chimi/section-tabs";
 import { pageMeta } from "@/lib/chimi/share-rules";
 import { NETWORK } from "@/lib/chimi/network";
 
@@ -55,6 +56,7 @@ function PointsPage() {
   return (
     <main>
       <section className="page pt-4 pb-16">
+        <SectionTabs section="houses" className="mb-6" />
         <div className="flex flex-wrap items-end justify-between gap-x-8 gap-y-5">
           <div>
             <SectionLabel>SEASON 1{points ? ` · SINCE ${dayLabel(points.file.seasonStart).toUpperCase()}` : ""}</SectionLabel>

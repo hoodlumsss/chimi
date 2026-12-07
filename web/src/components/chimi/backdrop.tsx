@@ -34,6 +34,7 @@ const SCENES: Record<string, Scene> = {
   "/houses": scene("houses", "50% 0%", "66% 0%"),
   "/launch": scene("launch", "50% 0%", "82% 0%"),
   "/docs": ROOF_SCENE,
+  "/locks": ROOF_SCENE,
 };
 
 function Backdrop({ scene }: { scene: Scene }) {

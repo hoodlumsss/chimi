@@ -1,5 +1,5 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { formatEther, parseEther, type Address } from "viem";
 import { POOL_FEE, erc20Abi, giwaChain } from "@/lib/chimi/chain";
 import { publicClient } from "@/lib/chimi/client";
@@ -49,6 +49,8 @@ import { BurnCard } from "@/components/chimi/burn-card";
 import { toast } from "@/components/chimi/toast";
 import { EthLogo, TokenLogo } from "@/components/chimi/token-logo";
 import { Blockie, Change, CopyButton, Empty, Modal, Note, Seg, TraderLink } from "@/components/chimi/ui";
+import { LiveNumber, useFlip } from "@/components/chimi/motion";
+import { DoneFloat, DoneLabel, numberToWei, useTradeDone, weiToNumber } from "@/components/chimi/trade-done";
 import { createServerFn } from "@tanstack/react-start";
 import { NETWORK } from "@/lib/chimi/network";
 import { coinMeta } from "@/lib/chimi/share-rules";
@@ -143,6 +145,7 @@ function CoinPage() {
   const fees = useCoinFees(deployment, coin);
   const [shown, setShown] = useState(25);
   const [reload, setReload] = useState(0);
+  const [done, markDone] = useTradeDone();
 
   useEffect(() => {
     if (listed) {
@@ -361,7 +364,10 @@ function CoinPage() {
         if (out !== undefined) floor = minimumOut(out, slippageBps);
       }
       setTradeNote(side === "sell" ? "Approve, then confirm the sale in your wallet." : "Confirm in your wallet.");
+      // What the trade brings in, about (the quote), for the number that floats up when it lands.
+      const got = side === "buy" ? `+${compactCount(Number(quote) / 1e18)} ${coin.symbol}` : `+${ethText(Number(quote) / 1e18)} ETH`;
       const hash = await trade(coin, side, amount.trim(), floor);
+      markDone(side, got);
       setKind("good");
       setTradeNote(side === "buy" ? "Bought." : "Sold. The ETH is in your wallet.");
       toast({
@@ -532,10 +538,10 @@ function CoinPage() {
           {meta?.description ? <p className="mt-4 max-w-3xl text-[15px] leading-relaxed text-muted">{meta.description}</p> : null}
 
           <dl className="mt-5 grid grid-cols-2 gap-x-6 gap-y-4 border-t border-line pt-5 sm:grid-cols-3 lg:grid-cols-6">
-            <Stat label="Market cap" value={cash(capEth)} />
-            <Stat label="Price" value={ethUsd ? tokenUsd(priceEth * ethUsd) : `${tinyEth(price)} ETH`} />
+            <Stat label="Market cap" value={<LiveNumber value={capEth} format={cash} />} />
+            <Stat label="Price" value={<LiveNumber value={priceEth} format={(eth) => (ethUsd ? tokenUsd(eth * ethUsd) : `${ethText(eth)} ETH`)} />} />
             <Stat label="24h" value={<Change value={swaps ? coinStats(coin, swaps, now).change : undefined} />} wait={!swaps} />
-            <Stat label="24h volume" value={cash(market.volEth)} wait={!swaps} />
+            <Stat label="24h volume" value={<LiveNumber value={market.volEth} format={cash} />} wait={!swaps} />
             <Stat label="Liquidity" value={coin.preview ? "—" : cash(liqEth)} wait={!coin.preview && liqEth === undefined} />
             <Stat label="Holders" value={holders ? holders.length.toLocaleString("en-US") : "—"} wait={!holders} />
           </dl>
@@ -553,7 +559,9 @@ function CoinPage() {
           <div className="flex flex-wrap items-end justify-between gap-x-4 gap-y-3">
             <div>
               <p className="text-[13px] text-muted">Market cap</p>
-              <p className="num mt-1 text-[34px] leading-none font-semibold tracking-[-0.035em] sm:text-[40px]">{cash(capEth)}</p>
+              <p className="num mt-1 text-[34px] leading-none font-semibold tracking-[-0.035em] sm:text-[40px]">
+                <LiveNumber value={capEth} format={cash} />
+              </p>
               <p className="mt-2 flex items-center gap-2 text-sm">
                 <Change value={market.change} className="font-medium" />
                 <span className="text-muted">past day</span>
@@ -740,19 +748,29 @@ function CoinPage() {
               </p>
             ) : null}
 
-            <button type="button" disabled={busy || !tradable || !!short_} onClick={() => void go()} className={`btn btn-xl mt-3 w-full ${side === "sell" ? "btn-light" : "btn-primary"}`}>
-              {!tradable
-                ? "Preview coin"
-                : busy
-                  ? "Confirming…"
-                  : !account
-                    ? "Connect wallet"
-                    : short_
-                      ? `Not enough ${paySymbol}`
-                      : side === "buy"
-                        ? `Buy ${coin.symbol}`
-                        : `Sell ${coin.symbol}`}
-            </button>
+            <div className="relative mt-3">
+              <button type="button" disabled={busy || !tradable || !!short_} onClick={() => void go()} className={`btn btn-xl w-full ${done ? "btn-done" : side === "sell" ? "btn-light" : "btn-primary"}`}>
+                {done ? (
+                  <DoneLabel side={done.side} />
+                ) : !tradable ? (
+                  "Preview coin"
+                ) : busy ? (
+                  <>
+                    <span className="spinner" aria-hidden />
+                    Confirming…
+                  </>
+                ) : !account ? (
+                  "Connect wallet"
+                ) : short_ ? (
+                  `Not enough ${paySymbol}`
+                ) : side === "buy" ? (
+                  `Buy ${coin.symbol}`
+                ) : (
+                  `Sell ${coin.symbol}`
+                )}
+              </button>
+              <DoneFloat done={done} />
+            </div>
             {wethBal !== undefined && wethBal > 0n ? (
               <button type="button" disabled={busy} onClick={() => void doUnwrap()} className="mt-2 flex w-full items-center justify-between rounded-xl bg-raise px-3.5 py-2.5 text-[13px] hover:bg-raise2">
                 <span className="text-muted">
@@ -857,8 +875,9 @@ function CoinPage() {
                   <span className="text-right">Trader</span>
                   <span />
                 </div>
+                <TradeRows order={list.slice(0, shown).map((swap) => `${swap.tx}:${swap.index ?? 0}`).join(",")}>
                 {list.slice(0, shown).map((swap) => (
-                  <div key={`${swap.tx}:${swap.index ?? 0}`} className={`${TRADE_GRID} row-hover num border-b border-line/70 py-3 text-sm last:border-0`}>
+                  <div key={`${swap.tx}:${swap.index ?? 0}`} data-flip={`${swap.tx}:${swap.index ?? 0}`} className={`${TRADE_GRID} row-hover num border-b border-line/70 py-3 text-sm last:border-0`}>
                     <span className="text-muted">{ago(now - swap.time)}</span>
                     <span className={`font-semibold ${swap.buy ? "text-ok" : "text-down"}`}>{swap.buy ? "Buy" : "Sell"}</span>
                     <span className="truncate text-right">{compactCount(Number(swap.tokenAmount) / 1e18)}</span>
@@ -874,6 +893,7 @@ function CoinPage() {
                     </a>
                   </div>
                 ))}
+                </TradeRows>
                 {list.length > shown ? (
                   <button type="button" onClick={() => setShown((n) => n + 50)} className="w-full border-t border-line py-3 text-sm font-medium text-muted hover:text-fg">
                     Show more ({list.length - shown} left)
@@ -966,6 +986,13 @@ function IconLink({ href, label, children }: { href: string; label: string; chil
   );
 }
 
+/** The trades list: a new trade slides in at the top and the others glide down to make room. */
+function TradeRows({ order, children }: { order: string; children: ReactNode }) {
+  const box = useRef<HTMLDivElement>(null);
+  useFlip(box, order);
+  return <div ref={box}>{children}</div>;
+}
+
 function Stat({ label, value, wait }: { label: string; value: ReactNode; wait?: boolean }) {
   return (
     <div className="min-w-0">
@@ -1038,10 +1065,12 @@ function TradeField({
         <span>{label}</span>
         {balance === undefined ? null : onBalance ? (
           <button type="button" onClick={onBalance} className="num hover:text-fg">
-            Balance {amountText(balance)}
+            Balance <LiveNumber value={weiToNumber(balance)} format={(n) => amountText(numberToWei(n))} />
           </button>
         ) : (
-          <span className="num">Balance {amountText(balance)}</span>
+          <span className="num">
+            Balance <LiveNumber value={weiToNumber(balance)} format={(n) => amountText(numberToWei(n))} />
+          </span>
         )}
       </div>
       <div className="mt-1.5 flex items-center gap-3">

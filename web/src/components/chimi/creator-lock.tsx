@@ -8,6 +8,7 @@ import { IconExternal, IconLock } from "@/components/chimi/icons";
 import { useChimi } from "@/components/chimi/provider";
 import { toast } from "@/components/chimi/toast";
 import { Blockie, Note } from "@/components/chimi/ui";
+import { useNow } from "@/components/chimi/rewards-bits";
 
 /*
  * Creator first-buy locks on the page: the coin page's card (CreatorLockCard), the rows it and the /locks page share
@@ -65,7 +66,10 @@ export function LockRow({
   const lockAddress = useCreatorLockAddress();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const now = Math.floor(Date.now() / 1000);
+  // While a lock is releasing, read it every second so the unlocked amount climbs on screen.
+  const releasing = Date.now() / 1000 >= l.cliffEnd && Date.now() / 1000 < l.vestEnd;
+  const tick = useNow(releasing ? 1000 : 60_000);
+  const now = Math.floor((tick ?? Date.now()) / 1000);
   const unlocked = unlockedAt(l, now);
   const claimable = claimableAt(l, now);
   const state = lockState(l, now);
@@ -103,11 +107,17 @@ export function LockRow({
       </div>
       <p className="mt-1 text-[13px] leading-relaxed text-muted">{describeSchedule(l.cliffEnd, l.vestEnd, l.start)}</p>
       <div className="mt-2.5 h-1.5 overflow-hidden rounded-full bg-raise2" role="progressbar" aria-valuenow={pctUnlocked} aria-valuemin={0} aria-valuemax={100} aria-label="Unlocked">
-        <div className="h-full rounded-full bg-gold/80 transition-[width]" style={{ width: `${pctUnlocked}%` }} />
+        <div className="fill-grow h-full rounded-full bg-gold/80" style={{ width: `${pctUnlocked}%` }} />
       </div>
       <div className="num mt-1.5 flex flex-wrap justify-between gap-x-3 text-xs">
-        <span className={state.tone === "locked" ? "text-gold" : state.tone === "vesting" ? "text-fg" : "text-ok"}>{state.label}</span>
-        <span className="text-faint">Claimed {lockTokens(l.claimed)}</span>
+        <span className={`inline-flex items-center gap-1.5 ${state.tone === "locked" ? "text-gold" : state.tone === "vesting" ? "text-fg" : "text-ok"}`}>
+          <Padlock open={state.tone !== "locked"} />
+          {state.label}
+        </span>
+        <span className="text-faint">
+          {state.tone === "vesting" ? <span className="lock-ticking text-fg">Unlocked {lockTokens(unlocked)} · </span> : null}
+          Claimed {lockTokens(l.claimed)}
+        </span>
       </div>
       <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-faint">
         <Link to="/u/$address" params={{ address: l.creator }} className="flex items-center gap-1.5 hover:text-fg">
@@ -134,5 +144,16 @@ export function LockRow({
         </div>
       ) : null}
     </div>
+  );
+}
+
+/** A small padlock whose shackle lifts and swings open once tokens start to unlock. */
+function Padlock({ open }: { open: boolean }) {
+  return (
+    <svg aria-hidden viewBox="0 0 16 16" width="13" height="13" className={`padlock ${open ? "padlock-open" : ""}`}>
+      <path className="padlock-shackle" d="M5 7V5a3 3 0 0 1 6 0v2" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+      <rect x="3" y="7" width="10" height="7.5" rx="2" fill="currentColor" />
+      <circle cx="8" cy="10.6" r="1.1" fill="var(--color-chip)" />
+    </svg>
   );
 }

@@ -10,6 +10,7 @@ import { useTokenProfiles } from "@/lib/chimi/token-image";
 import { PairsBoard, type CoinLinks } from "@/components/chimi/home-board";
 import { HomeBanner, type HeroStat } from "@/components/chimi/home-hero";
 import { HomeIntro } from "@/components/chimi/home-intro";
+import { LiveNumber } from "@/components/chimi/motion";
 import { useChimi } from "@/components/chimi/provider";
 import { useNow } from "@/components/chimi/rewards-bits";
 import { Empty } from "@/components/chimi/ui";
@@ -59,9 +60,9 @@ function Home() {
   // What creators have been paid from their coins' trading fees so far.
   const paidEth = useCreatorRewardsPaid();
   const heroStats: HeroStat[] = [
-    ["Coins", loading ? null : feed.live.length.toLocaleString("en-US")],
-    ["24h volume", loading ? null : usd(dayVolEth)],
-    ["Paid to creators", paidEth === undefined ? null : usd(paidEth)],
+    ["Coins", loading ? null : <LiveNumber value={feed.live.length} format={(n) => Math.round(n).toLocaleString("en-US")} countUp flash={false} />],
+    ["24h volume", loading ? null : dayVolEth === undefined ? "—" : <LiveNumber value={dayVolEth} format={usd} countUp />],
+    ["Paid to creators", paidEth === undefined ? null : <LiveNumber value={paidEth} format={usd} countUp />],
   ];
 
   const failed = !loading && !feed.hasCoins && !preview && !!note;

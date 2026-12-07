@@ -70,7 +70,7 @@ export function Movement({ rank, prev }: { rank: number; prev: number | null }) 
   const d = prev - rank;
   if (d === 0) return <span className="text-[11px] text-muted">–</span>;
   return (
-    <span className={`text-[11px] font-semibold tabular-nums ${d > 0 ? "text-ok" : "text-down"}`}>
+    <span className={`inline-block text-[11px] font-semibold tabular-nums ${d > 0 ? "text-ok move-up" : "text-down move-down"}`}>
       {d > 0 ? "▲" : "▼"}
       {Math.abs(d)}
     </span>

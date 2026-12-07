@@ -199,11 +199,12 @@ export function BarChart({
               className="group relative flex h-full flex-1 items-end outline-none"
             >
               <span
-                className="w-full rounded-t-[4px] transition-opacity duration-150"
+                className="bar-grow w-full rounded-t-[4px]"
                 style={{
                   height: `${max > 0 ? Math.max(value > 0 ? 3 : 1, (value / max) * 100) : 1}%`,
                   background: value > 0 ? color : "var(--color-edge)",
                   opacity: hover === null || hover === i ? 1 : 0.35,
+                  ["--i" as string]: i,
                 }}
               />
               {hover === i ? (

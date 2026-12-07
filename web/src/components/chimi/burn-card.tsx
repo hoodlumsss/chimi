@@ -7,6 +7,7 @@ import { periodBounds, periodOf } from "@/lib/chimi/flywheel-rules";
 import { amountText, money } from "@/lib/chimi/format";
 import { useEthUsd } from "@/lib/chimi/live";
 import { useChimi } from "@/components/chimi/provider";
+import { IconFlame } from "@/components/chimi/icons";
 import { duration, useNow } from "@/components/chimi/rewards-bits";
 
 /*
@@ -110,7 +111,15 @@ export function BurnCard({ compact = false }: { compact?: boolean }) {
           </p>
         </div>
         <div className="shrink-0 text-right">
-          <div className="text-xs text-muted">Next burn in</div>
+          <div className="flex items-center justify-end gap-1.5 text-xs text-muted">
+            <span aria-hidden className="ember">
+              <IconFlame size={13} />
+              <i />
+              <i />
+              <i />
+            </span>
+            Next burn in
+          </div>
           <div className="num text-[17px] font-semibold">{untilBurn === null ? "—" : duration(untilBurn)}</div>
         </div>
       </div>

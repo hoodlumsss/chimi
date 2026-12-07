@@ -9,6 +9,7 @@ import { LiveNumber } from "@/components/chimi/motion";
 import { IconChevronRight, IconPlus } from "@/components/chimi/icons";
 import { SectionLabel, Skeleton } from "@/components/chimi/rewards-bits";
 import { Empty } from "@/components/chimi/ui";
+import { SectionTabs } from "@/components/chimi/section-tabs";
 import { pageMeta } from "@/lib/chimi/share-rules";
 import { NETWORK } from "@/lib/chimi/network";
 
@@ -30,6 +31,7 @@ function HousesPage() {
   return (
     <main>
       <section className="page pt-4 pb-16">
+        <SectionTabs section="houses" className="mb-6" />
         <div className="flex flex-wrap items-end justify-between gap-x-8 gap-y-5">
           <div>
             <SectionLabel>가문 · HOUSES</SectionLabel>

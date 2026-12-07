@@ -20,10 +20,8 @@ import {
   IconExternal,
   IconHouse,
   IconBridge,
-  IconLock,
   IconMenu,
   IconPlus,
-  IconPoints,
   IconPools,
   IconSearch,
   IconSwap,
@@ -38,7 +36,7 @@ import { WalletButton } from "@/components/chimi/wallet-menu";
 import { NETWORK } from "@/lib/chimi/network";
 
 type NavItem = {
-  to: "/" | "/clubhouse" | "/swap" | "/bridge" | "/pools" | "/analytics" | "/points" | "/houses" | "/locks" | "/launch" | "/docs";
+  to: "/" | "/clubhouse" | "/swap" | "/bridge" | "/pools" | "/analytics" | "/houses" | "/launch" | "/docs";
   label: string;
   icon: ComponentType<{ size?: number; className?: string }>;
   on: (path: string) => boolean;
@@ -46,7 +44,9 @@ type NavItem = {
 
 const HOME: NavItem = { to: "/", label: "Board", icon: IconBoard, on: (p) => p === "/" || p === "/board" || p.startsWith("/coin/") };
 const CLUBHOUSE: NavItem = { to: "/clubhouse", label: "Clubhouse", icon: IconTraders, on: (p) => p === "/clubhouse" || p.startsWith("/u/") };
-const SWAP: NavItem = { to: "/swap", label: "Swap", icon: IconSwap, on: (p) => p === "/swap" };
+// DEX holds Swap and Locks, and Houses holds Points: each lights up for either of its pages, which have tabs of their
+// own to move between them (section-tabs.tsx).
+const SWAP: NavItem = { to: "/swap", label: "DEX", icon: IconSwap, on: (p) => p === "/swap" || p === "/locks" };
 
 const NAV: NavItem[] = [
   HOME,
@@ -54,9 +54,7 @@ const NAV: NavItem[] = [
   SWAP,
   { to: "/bridge", label: "Bridge", icon: IconBridge, on: (p) => p === "/bridge" },
   { to: "/pools", label: "Pools", icon: IconPools, on: (p) => p === "/pools" || p.startsWith("/pool/") },
-  { to: "/points", label: "Points", icon: IconPoints, on: (p) => p === "/points" },
-  { to: "/houses", label: "Houses", icon: IconHouse, on: (p) => p.startsWith("/houses") },
-  { to: "/locks", label: "Locks", icon: IconLock, on: (p) => p === "/locks" },
+  { to: "/houses", label: "Houses", icon: IconHouse, on: (p) => p.startsWith("/houses") || p === "/points" },
   { to: "/analytics", label: "Analytics", icon: IconChart, on: (p) => p === "/analytics" },
   { to: "/docs", label: "Docs", icon: IconBook, on: (p) => p === "/docs" },
 ];
@@ -361,7 +359,7 @@ function Footer() {
             Clubhouse
           </Link>
           <Link to="/swap" className={link}>
-            Swap
+            DEX
           </Link>
           <Link to="/pools" className={link}>
             Pools

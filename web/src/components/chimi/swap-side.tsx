@@ -68,24 +68,37 @@ export function SealOrbit() {
   );
 }
 
+/** Holder counts already read, by lowercase token, so pages opened again in this visit show them at once. */
+const holderCounts = new Map<string, { n: number; at: number }>();
+const HOLDERS_FRESH_MS = 5 * 60_000;
+
 /** How many wallets hold a coin, from GIWA's explorer; undefined until read, or if the explorer didn't answer. */
 export function useHolderCount(token: string | undefined): number | undefined {
-  const [count, setCount] = useState<{ token: string; n: number }>();
+  const key = token?.toLowerCase();
+  const [count, setCount] = useState<{ token: string; n: number } | undefined>(() => {
+    const seen = key ? holderCounts.get(key) : undefined;
+    return key && seen ? { token: key, n: seen.n } : undefined;
+  });
   useEffect(() => {
-    if (!token) return;
+    if (!key) return;
+    const seen = holderCounts.get(key);
+    if (seen) setCount({ token: key, n: seen.n });
+    if (seen && Date.now() - seen.at < HOLDERS_FRESH_MS) return;
     let off = false;
-    void fetch(`${giwaChain.blockExplorers.default.url}/api/v2/tokens/${token}/counters`)
+    void fetch(`${giwaChain.blockExplorers.default.url}/api/v2/tokens/${key}/counters`)
       .then((res) => (res.ok ? (res.json() as Promise<{ token_holders_count?: string }>) : undefined))
       .then((body) => {
         const n = Number(body?.token_holders_count);
-        if (!off && Number.isFinite(n)) setCount({ token, n });
+        if (!Number.isFinite(n)) return;
+        holderCounts.set(key, { n, at: Date.now() });
+        if (!off) setCount({ token: key, n });
       })
       .catch(() => undefined);
     return () => {
       off = true;
     };
-  }, [token]);
-  return count && count.token === token ? count.n : undefined;
+  }, [key]);
+  return count && count.token === key ? count.n : undefined;
 }
 
 /** "+12.4% 24h" in green, "−8.1% 24h" in red. */

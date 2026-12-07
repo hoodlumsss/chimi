@@ -101,30 +101,31 @@ export function LiveNumber({
 }
 
 /**
- * Rows that change places glide to their new place instead of jumping, and rows new to the list fade in. Mark each row
- * with `data-flip={key}`; `order` is the rows' keys joined, so it changes exactly when the order does.
+ * Rows that change places glide to their new place instead of jumping (up and down a list, or along a row of tiles),
+ * and rows new to the list fade in. Mark each row with `data-flip={key}`; `order` is the rows' keys joined, so it
+ * changes exactly when the order does.
  */
 export function useFlip(box: RefObject<HTMLElement | null>, order: string) {
-  const tops = useRef(new Map<string, number>());
+  const spots = useRef(new Map<string, { x: number; y: number }>());
   const was = useRef(order);
   useIsoLayoutEffect(() => {
     const el = box.current;
     if (!el) return;
     const rows = el.querySelectorAll<HTMLElement>("[data-flip]");
-    const next = new Map<string, number>();
-    rows.forEach((row) => next.set(row.dataset.flip!, row.offsetTop));
-    if (order !== was.current && tops.current.size > 0 && !reducedMotion()) {
+    const next = new Map<string, { x: number; y: number }>();
+    rows.forEach((row) => next.set(row.dataset.flip!, { x: row.offsetLeft, y: row.offsetTop }));
+    if (order !== was.current && spots.current.size > 0 && !reducedMotion()) {
       rows.forEach((row) => {
-        const before = tops.current.get(row.dataset.flip!);
+        const before = spots.current.get(row.dataset.flip!);
         const after = next.get(row.dataset.flip!)!;
         if (before === undefined) {
           row.animate([{ opacity: 0, transform: "translateY(-6px)" }, { opacity: 1, transform: "none" }], { duration: 380, easing: "ease-out" });
-        } else if (Math.abs(before - after) > 1) {
-          row.animate([{ transform: `translateY(${before - after}px)` }, { transform: "none" }], { duration: 560, easing: "cubic-bezier(0.2, 0.7, 0.2, 1)" });
+        } else if (Math.abs(before.x - after.x) > 1 || Math.abs(before.y - after.y) > 1) {
+          row.animate([{ transform: `translate(${before.x - after.x}px, ${before.y - after.y}px)` }, { transform: "none" }], { duration: 560, easing: "cubic-bezier(0.2, 0.7, 0.2, 1)" });
         }
       });
     }
-    tops.current = next;
+    spots.current = next;
     was.current = order;
   });
 }

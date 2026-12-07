@@ -54,6 +54,7 @@ import { DoneFloat, DoneLabel, numberToWei, useTradeDone, weiToNumber } from "@/
 import { createServerFn } from "@tanstack/react-start";
 import { NETWORK } from "@/lib/chimi/network";
 import { coinMeta } from "@/lib/chimi/share-rules";
+import { useLanding } from "@/lib/chimi/coin-morph";
 
 export const Route = createFileRoute("/coin/$address")({
   // ?copy=<wallet>&eth=<their size> opens the page ready to copy that wallet's buy (the Copy button in the feed).
@@ -118,6 +119,8 @@ function CoinPage() {
   const [kind, setKind] = useState<"" | "bad" | "good">("");
   const [busy, setBusy] = useState(false);
   const meta = useTokenProfile(address);
+  // Opened from a board tile: the tile's picture flies into the logo here and lands with a ring of seal ink.
+  const landed = useLanding(address);
   // The creator's first buy, if they locked it at launch: the header says so while any of it is still locked.
   const { locks: tokenLocks } = useTokenLocks(address);
   const devLocked = !!tokenLocks && stillLockedFor(tokenLocks, address, Math.floor(Date.now() / 1000));
@@ -468,11 +471,11 @@ function CoinPage() {
         <div className="relative px-4 pb-5 sm:px-7 sm:pb-6">
           <div className="-mt-11 flex flex-wrap items-end justify-between gap-x-6 gap-y-4 sm:-mt-12">
             <div className="flex min-w-0 items-end gap-4">
-              <span className="rounded-[20px] bg-chip p-1">
-                <TokenLogo symbol={coin.symbol} image={meta?.image} size={88} shape="rounded" />
+              <span className={`relative rounded-[20px] bg-chip p-1 ${landed ? "coin-land" : ""}`}>
+                <TokenLogo symbol={coin.symbol} image={meta?.image} size={88} shape="rounded" className="vt-coin-art" />
               </span>
               <div className="min-w-0 pb-1">
-                <h1 className="truncate text-[28px] leading-tight font-semibold tracking-[-0.03em] sm:text-[34px]">{coin.name}</h1>
+                <h1 className="vt-coin-name truncate text-[28px] leading-tight font-semibold tracking-[-0.03em] sm:text-[34px]">{coin.name}</h1>
                 <div className="mt-1.5 flex flex-wrap items-center gap-2">
                   <span className="chip text-fg">${coin.symbol}</span>
                   {coin.preview ? (

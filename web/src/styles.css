@@ -958,6 +958,113 @@
   }
 }
 
+/*
+ * Opening a coin from the board (lib/chimi/coin-morph.ts): the tile's picture flies into the coin page's logo and its
+ * name into the title, lifted on a warm glow as it goes, while the board sinks back and the coin page rises in. The
+ * picture lands with a ring of seal ink spreading from it. The coin page's logo and title always carry the names;
+ * on the board only the tile pressed does.
+ */
+.vt-coin-art {
+  view-transition-name: coin-art;
+}
+.vt-coin-name {
+  view-transition-name: coin-name;
+}
+::view-transition-group(coin-art),
+::view-transition-group(coin-name) {
+  animation-duration: 0.56s;
+  animation-timing-function: cubic-bezier(0.2, 0.85, 0.25, 1);
+}
+::view-transition-image-pair(coin-art) {
+  animation: 0.56s ease-out both coin-fly-glow;
+}
+::view-transition-old(coin-art),
+::view-transition-new(coin-art) {
+  animation-duration: 0.56s;
+}
+/* The name changes size on the way: each copy keeps its own shape, the old one fading as the new one comes in. */
+::view-transition-old(coin-name),
+::view-transition-new(coin-name) {
+  height: 100%;
+  width: auto;
+}
+::view-transition-old(coin-name) {
+  animation: 0.22s ease-in both page-out;
+}
+::view-transition-new(coin-name) {
+  animation: 0.3s ease-out 0.2s both coin-name-in;
+}
+@media (prefers-reduced-motion: no-preference) {
+  html:active-view-transition-type(coin)::view-transition-old(root) {
+    animation: 0.28s cubic-bezier(0.3, 0, 0.3, 1) both coin-page-out;
+  }
+  html:active-view-transition-type(coin)::view-transition-new(root) {
+    animation: 0.46s cubic-bezier(0.16, 1, 0.3, 1) 0.14s both coin-page-in;
+  }
+}
+@keyframes coin-fly-glow {
+  0%,
+  100% {
+    filter: none;
+  }
+  45% {
+    filter: drop-shadow(0 16px 26px rgba(0, 0, 0, 0.55)) drop-shadow(0 0 18px rgba(227, 184, 102, 0.5));
+  }
+}
+@keyframes coin-name-in {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes coin-page-out {
+  to {
+    opacity: 0;
+    transform: scale(0.975);
+  }
+}
+@keyframes coin-page-in {
+  from {
+    opacity: 0;
+    transform: translateY(18px);
+  }
+}
+/* The landing: the logo gives as the seal is pressed, and a ring of ink spreads from it. */
+.coin-land::after {
+  content: "";
+  position: absolute;
+  inset: -2px;
+  border-radius: 22px;
+  border: 2px solid var(--color-seal-hi);
+  box-shadow: 0 0 22px color-mix(in srgb, var(--color-seal) 55%, transparent);
+  opacity: 0;
+  pointer-events: none;
+  animation: 0.95s cubic-bezier(0.2, 0.7, 0.2, 1) 0.5s both coin-land-ring;
+}
+.coin-land > * {
+  animation: 0.5s cubic-bezier(0.3, 1.4, 0.5, 1) 0.46s both coin-land-press;
+}
+@keyframes coin-land-ring {
+  0% {
+    opacity: 0.9;
+    transform: scale(0.96);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.32);
+  }
+}
+@keyframes coin-land-press {
+  35% {
+    transform: scale(0.94);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .coin-land::after,
+  .coin-land > * {
+    animation: none;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   ::view-transition-group(*),
   ::view-transition-old(*),
@@ -1632,137 +1739,504 @@ li.lead-row:last-child {
 }
 
 /*
- * The board on the home page (home-board.tsx). On top one card: the live strip, then four short lists. Under it the
- * bar to filter, search, sort and pick the layout, then the coins as a list (the default) or a grid of cards.
+ * The board on the home page (home-board.tsx). On top, Trending (trending.tsx): a first tile with the latest trades
+ * and the day's total, then the five coins trading most as tall tiles. Under it the bar to filter, search, sort and
+ * pick the layout, then the coins as a list (the default) or a grid of cards.
  */
-.board-top {
-  overflow: hidden;
+.trend {
+  --trend-gap: 12px;
+  --trend-bleed: 1rem;
+  container-type: inline-size;
   margin-bottom: 1.25rem;
 }
-.act-strip {
+@media (min-width: 640px) {
+  .trend {
+    --trend-bleed: 1.5rem;
+  }
+}
+@media (min-width: 1024px) {
+  .trend {
+    --trend-bleed: 2rem;
+  }
+}
+/* A row that slides sideways out to the screen's edges; wide enough, the six tiles fill one line (below). */
+.trend-row {
   display: flex;
-  align-items: center;
-  height: 44px;
-  min-width: 0;
-  border-bottom: 1px solid color-mix(in srgb, var(--color-line) 80%, transparent);
-  font-size: 13px;
-  white-space: nowrap;
-}
-.act-label {
-  display: flex;
-  flex-shrink: 0;
-  align-items: center;
-  gap: 0.5rem;
-  height: 100%;
-  padding-inline: 0.875rem 0.875rem;
-  border-right: 1px solid color-mix(in srgb, var(--color-line) 80%, transparent);
-  font-weight: 600;
-  color: var(--color-fg);
-}
-.act-quiet {
-  min-width: 0;
-  padding-inline: 1rem;
-  color: var(--color-faint);
-}
-.act-strip > .ticker-window {
-  display: flex;
-  align-self: stretch;
-  align-items: center;
-}
-/* A few trades sit still: a phone can slide them by hand. */
-.act-still {
-  overflow-x: auto;
+  align-items: stretch;
+  gap: var(--trend-gap);
+  margin-inline: calc(var(--trend-bleed) * -1);
+  padding: 2px var(--trend-bleed) 8px;
+  overflow: auto hidden;
+  overscroll-behavior-x: contain;
+  scroll-snap-type: x proximity;
+  scroll-padding-inline: var(--trend-bleed);
   scrollbar-width: none;
 }
-.act-still::-webkit-scrollbar {
+.trend-row::-webkit-scrollbar {
   display: none;
 }
-.act-row {
-  gap: 0;
+.trend-cards {
+  display: flex;
+  gap: var(--trend-gap);
+  margin: 0;
   padding: 0;
+  list-style: none;
 }
-.act-item {
-  display: inline-flex;
+.trend-cards > li {
+  display: flex;
+  flex: none;
+}
+.trend-intro,
+.trend-card {
+  position: relative;
+  flex: none;
+  border-radius: 18px;
+  scroll-snap-align: start;
+  isolation: isolate;
+  overflow: hidden;
+}
+
+/* The first tile: warm light in one corner, seal red in the other, and rows of roof-tile ends along its foot. */
+.trend-intro {
+  display: flex;
+  flex-direction: column;
+  width: 212px;
+  padding: 18px 18px 16px;
+  background:
+    radial-gradient(120% 80% at 0% 0%, color-mix(in srgb, var(--color-gold) 15%, transparent), transparent 62%),
+    radial-gradient(90% 70% at 100% 100%, color-mix(in srgb, var(--color-seal) 16%, transparent), transparent 70%),
+    var(--color-chip);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-gold) 24%, var(--color-line));
+}
+.trend-intro::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0;
+  z-index: -1;
+  height: 54px;
+  background:
+    radial-gradient(circle at 50% 0, transparent 9px, color-mix(in srgb, var(--color-gold) 26%, transparent) 9.5px 10.5px, transparent 11px) 0 0 / 22px 13px repeat-x,
+    radial-gradient(circle at 50% 0, transparent 9px, color-mix(in srgb, var(--color-gold) 18%, transparent) 9.5px 10.5px, transparent 11px) 11px 13px / 22px 13px repeat-x,
+    radial-gradient(circle at 50% 0, transparent 9px, color-mix(in srgb, var(--color-gold) 12%, transparent) 9.5px 10.5px, transparent 11px) 0 26px / 22px 13px repeat-x;
+  -webkit-mask: linear-gradient(transparent, #000 70%);
+  mask: linear-gradient(transparent, #000 70%);
+  opacity: 0.55;
+  pointer-events: none;
+}
+.trend-kick {
+  display: flex;
   align-items: center;
-  gap: 0.625rem;
-  height: 24px;
-  padding-inline: 0.875rem 1.125rem;
-  border-left: 2px solid var(--color-ok);
+  gap: 0.45rem;
+  margin: 0;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--color-muted);
+  white-space: nowrap;
 }
-.act-sell {
-  border-left-color: var(--color-down);
+.trend-kick .font-serif {
+  font-size: 13px;
+  letter-spacing: 0;
+  text-transform: none;
 }
-.act-coin {
-  display: inline-flex;
+.trend-title {
+  margin: 6px 0 0;
+  font-family: var(--font-serif);
+  font-size: 34px;
+  font-weight: 400;
+  line-height: 1.05;
+  padding-bottom: 0.06em;
+  background: linear-gradient(100deg, #f8f1e2 8%, var(--color-gold) 58%, #e4563d 110%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+.trend-tape {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.trend-trade {
+  display: flex;
   align-items: center;
-  gap: 0.5rem;
+  gap: 7px;
+  height: 22px;
+  font-size: 12.5px;
 }
-.act-coin:hover .text-fg {
+.trend-trade:hover .text-fg {
   color: var(--color-gold);
 }
-@media (min-width: 768px) {
-  .act-strip {
-    height: 50px;
-    font-size: 13.5px;
+.trend-quiet {
+  margin: 12px 0 0;
+  font-size: 12.5px;
+  color: var(--color-faint);
+}
+.trend-foot {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: auto;
+  padding-top: 14px;
+}
+.trend-deck {
+  display: flex;
+  min-height: 27px;
+  padding-left: 7px;
+}
+.trend-deck > span {
+  position: relative;
+  margin-left: -7px;
+  padding: 1.5px;
+  border-radius: 999px;
+  background: linear-gradient(140deg, #f8f1e2, var(--color-gold) 50%, var(--color-seal-hi));
+  box-shadow: 0 4px 10px -4px rgba(0, 0, 0, 0.7);
+}
+.trend-total b {
+  display: block;
+  font-size: 24px;
+  font-weight: 600;
+  line-height: 28px;
+  letter-spacing: -0.02em;
+  color: var(--color-fg);
+}
+.trend-total small {
+  display: block;
+  font-size: 12px;
+  color: var(--color-faint);
+}
+
+/* A coin tile: its picture's colours glowing behind it, the picture with its rank sealed on, then the numbers. */
+.trend-card {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  row-gap: 12px;
+  width: 196px;
+  height: 100%;
+  padding: 12px;
+  color: var(--color-fg);
+  background: color-mix(in srgb, var(--color-fg) 2.5%, var(--color-chip));
+  box-shadow: inset 0 0 0 1px var(--color-line);
+  transition: box-shadow 0.25s ease;
+}
+.trend-card:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--color-gold) 80%, transparent);
+  outline-offset: 2px;
+}
+.trend-glow {
+  position: absolute;
+  inset: -30%;
+  z-index: -1;
+  overflow: hidden;
+  pointer-events: none;
+}
+.trend-glow > * {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  filter: blur(46px) saturate(1.4);
+  opacity: 0.3;
+}
+.trend-glow::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, transparent 22%, color-mix(in srgb, var(--color-chip) 78%, transparent));
+}
+.trend-art {
+  position: relative;
+  display: block;
+  width: 100%;
+  aspect-ratio: 1;
+  overflow: hidden;
+  border-radius: 12px;
+  container-type: inline-size;
+  background: var(--color-raise);
+  box-shadow:
+    0 20px 40px -24px rgba(0, 0, 0, 0.85),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.07);
+  transform-origin: 50% 60%;
+  transition: transform 0.45s cubic-bezier(0.22, 1, 0.36, 1);
+}
+/* A band of warm light that crosses the picture once under the pointer. */
+.trend-sheen {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(115deg, transparent 34%, rgba(255, 232, 190, 0.26) 47%, rgba(255, 255, 255, 0.1) 52%, transparent 63%);
+  transform: translateX(-110%);
+  pointer-events: none;
+}
+/* The rank as a dojang: a small red seal pressed on the picture's corner. */
+.trend-seal {
+  position: absolute;
+  top: 19px;
+  left: 19px;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 7px;
+  background: var(--color-seal);
+  box-shadow: var(--shadow-seal);
+  transform: rotate(-4deg);
+  pointer-events: none;
+}
+.trend-seal > span {
+  display: grid;
+  place-items: center;
+  width: calc(100% - 6px);
+  height: calc(100% - 6px);
+  border: 1px solid rgba(255, 240, 225, 0.55);
+  border-radius: 4px;
+  font-family: var(--font-serif);
+  font-size: 17px;
+  line-height: 1;
+  color: #fff4ea;
+}
+.trend-body {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 116px;
+}
+.trend-who {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+.trend-who b {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 14.5px;
+  font-weight: 600;
+  line-height: 20px;
+}
+.trend-who small {
+  flex: none;
+  font-size: 12px;
+  color: var(--color-faint);
+}
+.trend-cap {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 8px;
+  margin-top: 2px;
+  white-space: nowrap;
+}
+.trend-cap b {
+  font-size: 24px;
+  font-weight: 600;
+  line-height: 30px;
+  letter-spacing: -0.02em;
+}
+.trend-cap > :last-child {
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.trend-facts {
+  margin-top: 2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--color-faint);
+}
+.trend-chart {
+  display: block;
+  flex: auto;
+  min-height: 34px;
+  max-height: 48px;
+  margin-top: 8px;
+}
+.trend-chart svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.trend-ghost {
+  pointer-events: none;
+}
+.trend-ghost .trend-art {
+  box-shadow: none;
+}
+/* A trade on the coin: the tile glows green or red for a moment. */
+.trend-card[data-hit="buy"] {
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--color-ok) 70%, transparent),
+    0 0 34px -10px color-mix(in srgb, var(--color-ok) 60%, transparent);
+}
+.trend-card[data-hit="sell"] {
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--color-down) 70%, transparent),
+    0 0 34px -10px color-mix(in srgb, var(--color-down) 60%, transparent);
+}
+@media (hover: hover) and (pointer: fine) {
+  .trend-card:hover {
+    box-shadow:
+      inset 0 0 0 1px color-mix(in srgb, var(--color-gold) 45%, var(--color-line)),
+      0 18px 40px -22px rgba(0, 0, 0, 0.8);
   }
-  .act-label {
-    padding-inline: 1.25rem;
+  .trend-card:hover .trend-art {
+    transform: translateY(-3px) scale(1.02);
+  }
+  .trend-card:hover .trend-sheen {
+    transform: translateX(110%);
+    transition: transform 0.85s cubic-bezier(0.2, 0.7, 0.2, 1);
   }
 }
 
-/* The four short lists: two by two on a phone, four across from a laptop up. */
-.board-stats {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-}
-.board-stat {
-  min-width: 0;
-  padding: 0.875rem 0.875rem 0.625rem;
-}
-.board-stat:nth-child(2n) {
-  border-left: 1px solid color-mix(in srgb, var(--color-line) 80%, transparent);
-}
-.board-stat:nth-child(n + 3) {
-  border-top: 1px solid color-mix(in srgb, var(--color-line) 80%, transparent);
-}
-@media (min-width: 1024px) {
-  .board-stats {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+/* Wide enough: the first tile and the five coins on one line, sharing the width. */
+@container (min-width: 1000px) {
+  .trend-row {
+    display: grid;
+    grid-template-columns: 212px minmax(0, 1fr);
+    margin-inline: 0;
+    padding-inline: 0;
+    overflow: visible;
   }
-  .board-stat {
-    padding: 1rem 1.25rem 0.75rem;
+  .trend-cards {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    min-width: 0;
   }
-  .board-stat:nth-child(n) {
-    border-top: 0;
-    border-left: 1px solid color-mix(in srgb, var(--color-line) 80%, transparent);
+  .trend-cards > li {
+    min-width: 0;
   }
-  .board-stat:first-child {
-    border-left: 0;
+  .trend-card {
+    width: 100%;
   }
 }
-.stat-row {
-  display: flex;
-  align-items: center;
-  gap: 0.625rem;
-  height: 2.25rem;
-}
-.stat-link {
-  margin-inline: -0.5rem;
-  padding-inline: 0.5rem;
-  border-radius: 0.625rem;
-  transition: background-color 0.15s ease;
-}
-.stat-link:hover {
-  background: color-mix(in srgb, var(--color-raise) 75%, transparent);
-}
-.stat-link:hover .truncate {
-  color: var(--color-gold);
-}
-@media (max-width: 639px) {
-  .stat-row {
-    gap: 0.5rem;
+@container (min-width: 1180px) {
+  .trend-row {
+    grid-template-columns: 232px minmax(0, 1fr);
   }
-  .stat-rank {
+  .trend-intro {
+    width: auto;
+    padding: 20px 20px 18px;
+  }
+  .trend-card {
+    padding: 14px;
+  }
+  .trend-seal {
+    top: 22px;
+    left: 22px;
+  }
+  .trend-cap b {
+    font-size: 26px;
+  }
+}
+@container (min-width: 1000px) and (max-width: 1179.98px) {
+  .trend-intro {
+    width: auto;
+  }
+}
+
+/*
+ * The first time Trending comes into view in a visit: the first tile rises, then the coin tiles open out after it one
+ * by one, each swinging round on its left edge like a panel of a folding screen, its shadow lifting as it turns.
+ * Each rank is pressed on as a seal, each line draws in, and the five pictures settle into the first tile's row.
+ */
+.trend[data-phase="wait"] .trend-cards > li:not([aria-hidden]) {
+  opacity: 0;
+}
+.trend[data-phase="deal"] .trend-intro {
+  animation: trend-rise 0.6s cubic-bezier(0.2, 0.7, 0.2, 1) both;
+}
+.trend[data-phase="deal"] .trend-cards > li {
+  transform-origin: 0 50%;
+  animation: trend-unfold 0.82s cubic-bezier(0.2, 0.75, 0.25, 1) both;
+  animation-delay: calc(var(--i, 0) * 110ms + 140ms);
+}
+.trend[data-phase="deal"] .trend-card::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  background: linear-gradient(90deg, rgba(4, 5, 8, 0.7), rgba(4, 5, 8, 0.15));
+  pointer-events: none;
+  animation: trend-shade 0.82s cubic-bezier(0.2, 0.75, 0.25, 1) both;
+  animation-delay: calc(var(--i, 0) * 110ms + 140ms);
+}
+.trend[data-phase="deal"] .trend-seal {
+  animation: trend-seal 0.55s cubic-bezier(0.3, 1.4, 0.5, 1) both;
+  animation-delay: calc(var(--i, 0) * 110ms + 640ms);
+}
+.trend[data-phase="deal"] .trend-chart svg {
+  animation: trend-wipe 1.1s cubic-bezier(0.3, 0.6, 0.2, 1) both;
+  animation-delay: calc(var(--i, 0) * 110ms + 560ms);
+}
+.trend[data-phase="deal"] .trend-deck > span {
+  animation: trend-pop 0.45s cubic-bezier(0.3, 1.5, 0.5, 1) both;
+  animation-delay: calc(var(--i, 0) * 110ms + 760ms);
+}
+@keyframes trend-rise {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+}
+@keyframes trend-unfold {
+  0% {
+    opacity: 0;
+    transform: perspective(1200px) rotateY(-82deg);
+  }
+  30% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 1;
+    transform: none;
+  }
+}
+@keyframes trend-shade {
+  to {
+    opacity: 0;
+  }
+}
+@keyframes trend-seal {
+  0% {
+    opacity: 0;
+    transform: scale(1.8) rotate(-14deg);
+  }
+  60% {
+    opacity: 1;
+    transform: scale(0.92) rotate(-2deg);
+  }
+  100% {
+    opacity: 1;
+    transform: rotate(-4deg);
+  }
+}
+@keyframes trend-wipe {
+  from {
+    clip-path: inset(0 100% 0 0);
+  }
+  to {
+    clip-path: inset(0 0 0 0);
+  }
+}
+@keyframes trend-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.4);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .trend *,
+  .trend *::after {
+    animation: none !important;
+  }
+  .trend-sheen {
     display: none;
   }
 }

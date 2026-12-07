@@ -23,6 +23,7 @@ import { Route as PoolsRouteImport } from './routes/pools'
 import { Route as SwapRouteImport } from './routes/swap'
 import { Route as AlertsAddressRouteImport } from './routes/alerts.$address'
 import { Route as ApiCommentsRouteImport } from './routes/api/comments'
+import { Route as ApiCreatorRewardsRouteImport } from './routes/api/creator-rewards'
 import { Route as ApiFeedRouteImport } from './routes/api/feed'
 import { Route as ApiFlywheelRouteImport } from './routes/api/flywheel'
 import { Route as ApiFollowsRouteImport } from './routes/api/follows'
@@ -114,6 +115,11 @@ const AlertsAddressRoute = AlertsAddressRouteImport.update({
 const ApiCommentsRoute = ApiCommentsRouteImport.update({
   id: '/api/comments',
   path: '/api/comments',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiCreatorRewardsRoute = ApiCreatorRewardsRouteImport.update({
+  id: '/api/creator-rewards',
+  path: '/api/creator-rewards',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ApiFeedRoute = ApiFeedRouteImport.update({
@@ -242,6 +248,7 @@ export interface FileRoutesByFullPath {
   '/swap': typeof SwapRoute
   '/alerts/$address': typeof AlertsAddressRoute
   '/api/comments': typeof ApiCommentsRoute
+  '/api/creator-rewards': typeof ApiCreatorRewardsRoute
   '/api/feed': typeof ApiFeedRoute
   '/api/flywheel': typeof ApiFlywheelRoute
   '/api/follows': typeof ApiFollowsRoute
@@ -280,6 +287,7 @@ export interface FileRoutesByTo {
   '/swap': typeof SwapRoute
   '/alerts/$address': typeof AlertsAddressRoute
   '/api/comments': typeof ApiCommentsRoute
+  '/api/creator-rewards': typeof ApiCreatorRewardsRoute
   '/api/feed': typeof ApiFeedRoute
   '/api/flywheel': typeof ApiFlywheelRoute
   '/api/follows': typeof ApiFollowsRoute
@@ -319,6 +327,7 @@ export interface FileRoutesById {
   '/swap': typeof SwapRoute
   '/alerts/$address': typeof AlertsAddressRoute
   '/api/comments': typeof ApiCommentsRoute
+  '/api/creator-rewards': typeof ApiCreatorRewardsRoute
   '/api/feed': typeof ApiFeedRoute
   '/api/flywheel': typeof ApiFlywheelRoute
   '/api/follows': typeof ApiFollowsRoute
@@ -359,6 +368,7 @@ export interface FileRouteTypes {
     | '/swap'
     | '/alerts/$address'
     | '/api/comments'
+    | '/api/creator-rewards'
     | '/api/feed'
     | '/api/flywheel'
     | '/api/follows'
@@ -397,6 +407,7 @@ export interface FileRouteTypes {
     | '/swap'
     | '/alerts/$address'
     | '/api/comments'
+    | '/api/creator-rewards'
     | '/api/feed'
     | '/api/flywheel'
     | '/api/follows'
@@ -435,6 +446,7 @@ export interface FileRouteTypes {
     | '/swap'
     | '/alerts/$address'
     | '/api/comments'
+    | '/api/creator-rewards'
     | '/api/feed'
     | '/api/flywheel'
     | '/api/follows'
@@ -474,6 +486,7 @@ export interface RootRouteChildren {
   SwapRoute: typeof SwapRoute
   AlertsAddressRoute: typeof AlertsAddressRoute
   ApiCommentsRoute: typeof ApiCommentsRoute
+  ApiCreatorRewardsRoute: typeof ApiCreatorRewardsRoute
   ApiFeedRoute: typeof ApiFeedRoute
   ApiFlywheelRoute: typeof ApiFlywheelRoute
   ApiFollowsRoute: typeof ApiFollowsRoute
@@ -596,6 +609,13 @@ declare module '@tanstack/react-router' {
       path: '/api/comments'
       fullPath: '/api/comments'
       preLoaderRoute: typeof ApiCommentsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/creator-rewards': {
+      id: '/api/creator-rewards'
+      path: '/api/creator-rewards'
+      fullPath: '/api/creator-rewards'
+      preLoaderRoute: typeof ApiCreatorRewardsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/api/feed': {
@@ -770,6 +790,7 @@ const rootRouteChildren: RootRouteChildren = {
   SwapRoute: SwapRoute,
   AlertsAddressRoute: AlertsAddressRoute,
   ApiCommentsRoute: ApiCommentsRoute,
+  ApiCreatorRewardsRoute: ApiCreatorRewardsRoute,
   ApiFeedRoute: ApiFeedRoute,
   ApiFlywheelRoute: ApiFlywheelRoute,
   ApiFollowsRoute: ApiFollowsRoute,

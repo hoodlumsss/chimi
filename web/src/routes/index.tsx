@@ -3,6 +3,7 @@ import { useMemo } from "react";
 import { compactUsd, ethText } from "@/lib/chimi/format";
 import { useHomeFeed } from "@/lib/chimi/feed";
 import { useBurned } from "@/lib/chimi/burned";
+import { useCreatorRewardsPaid } from "@/lib/chimi/creator-rewards";
 import { useAllLocks } from "@/lib/chimi/creator-lock";
 import { unlockedAt } from "@/lib/chimi/creator-lock-rules";
 import { useTokenProfiles } from "@/lib/chimi/token-image";
@@ -51,17 +52,16 @@ function Home() {
   }, [locks]);
 
   const usd = (eth: number | undefined) => (eth === undefined ? "—" : feed.ethUsd ? compactUsd(eth * feed.ethUsd) : `${ethText(eth)} ETH`);
-  const totals = useMemo(() => {
+  const dayVolEth = useMemo(() => {
     const all = Object.values(feed.stats);
-    return {
-      capEth: all.reduce((sum, s) => sum + s.capEth, 0),
-      volEth: all.every((s) => s.volEth !== undefined) ? all.reduce((sum, s) => sum + (s.volEth ?? 0), 0) : undefined,
-    };
+    return all.every((s) => s.volEth !== undefined) ? all.reduce((sum, s) => sum + (s.volEth ?? 0), 0) : undefined;
   }, [feed.stats]);
+  // What creators have been paid from their coins' trading fees so far.
+  const paidEth = useCreatorRewardsPaid();
   const heroStats: HeroStat[] = [
     ["Coins", loading ? null : feed.live.length.toLocaleString("en-US")],
-    ["24h volume", loading ? null : usd(totals.volEth)],
-    ["Market cap", loading ? null : usd(feed.hasCoins ? totals.capEth : undefined)],
+    ["24h volume", loading ? null : usd(dayVolEth)],
+    ["Paid to creators", paidEth === undefined ? null : usd(paidEth)],
   ];
 
   const failed = !loading && !feed.hasCoins && !preview && !!note;

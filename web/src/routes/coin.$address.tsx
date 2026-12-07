@@ -55,6 +55,7 @@ import { createServerFn } from "@tanstack/react-start";
 import { NETWORK } from "@/lib/chimi/network";
 import { coinMeta } from "@/lib/chimi/share-rules";
 import { useLanding } from "@/lib/chimi/coin-morph";
+import { useTabTitle } from "@/lib/chimi/tab-title";
 
 export const Route = createFileRoute("/coin/$address")({
   // ?copy=<wallet>&eth=<their size> opens the page ready to copy that wallet's buy (the Copy button in the feed).
@@ -197,14 +198,7 @@ function CoinPage() {
   }, [search.tab, search.c, address]);
 
   // The tab's title follows the coin, so several coins open at once can be told apart.
-  useEffect(() => {
-    if (!coin) return;
-    const before = document.title;
-    document.title = `${coin.name} ($${coin.symbol}) · Chimi`;
-    return () => {
-      document.title = before;
-    };
-  }, [coin?.name, coin?.symbol]);
+  useTabTitle(coin ? `${coin.name} ($${coin.symbol}) · Chimi` : undefined);
 
   // The wallet's balance of whatever it would pay with, and any wrapped ETH it holds (from a fee claim, or an older sale).
   useEffect(() => {

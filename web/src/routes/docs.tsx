@@ -1,5 +1,6 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useEffect, useState, type ReactNode } from "react";
+import { useTabTitle } from "@/lib/chimi/tab-title";
 import type { Address } from "viem";
 import bundledDeployment from "../../public/deployments.json";
 import { giwaChain, launchDex, type Deployment } from "@/lib/chimi/chain";
@@ -56,13 +57,7 @@ function Docs() {
   const dex = deployment ? launchDex(deployment) : null;
   const fee = now ? feeLabel(now.fee) : "";
 
-  useEffect(() => {
-    const before = document.title;
-    document.title = "Docs · Chimi";
-    return () => {
-      document.title = before;
-    };
-  }, []);
+  useTabTitle("Docs · Chimi");
 
   return (
     <main className="page pt-4 pb-16">

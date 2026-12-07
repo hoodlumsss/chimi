@@ -1,5 +1,6 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useTabTitle } from "@/lib/chimi/tab-title";
 import { compactUsd, ethText } from "@/lib/chimi/format";
 import { useHomeFeed, type HomeFeed } from "@/lib/chimi/feed";
 import { freshnessKey, type FeedItem, type Suggestion } from "@/lib/chimi/feed-rules";
@@ -51,13 +52,7 @@ function Clubhouse() {
   const { account } = useChimi();
   const images = useTokenImages(useMemo(() => feed.live.map((coin) => coin.token), [feed.live]));
 
-  useEffect(() => {
-    const before = document.title;
-    document.title = view === "leaderboard" ? "Leaderboard · Chimi" : "Clubhouse · Chimi";
-    return () => {
-      document.title = before;
-    };
-  }, [view]);
+  useTabTitle(view === "leaderboard" ? "Leaderboard · Chimi" : "Clubhouse · Chimi");
 
   const money = (eth: number | undefined) => (eth === undefined ? "—" : feed.ethUsd ? compactUsd(eth * feed.ethUsd) : `${ethText(eth)} ETH`);
   const tileWallets = useMemo(() => [...new Set(feed.trades.map((t) => t.wallet))].slice(0, 80), [feed.trades]);

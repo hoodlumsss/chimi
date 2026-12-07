@@ -12,7 +12,7 @@ import { TokenArt, TokenLogo, hueOf } from "@/components/chimi/token-logo";
 import { Change, Sparkline } from "@/components/chimi/ui";
 
 /*
- * Trending, at the top of the board: the five coins trading most right now, as tall tiles with their picture, market
+ * Spotlight, at the top of the board: the five coins trading most right now, as tall tiles with their picture, market
  * cap, the day's move and line, next to a first tile with the latest trades and what the day's trading came to.
  *
  * The first time it comes into view in a visit, the tiles open out one after another from the first tile like the
@@ -161,7 +161,7 @@ function Intro({
         <span>Trending now</span>
       </p>
       <h3 id="trend-title" className="trend-title">
-        Trending
+        Spotlight
       </h3>
       {loading ? (
         <span className="trend-tape" aria-hidden>
@@ -219,7 +219,7 @@ function Tile({ row, rank, usd, hit, phase }: { row: TrendRow; rank: number; usd
       className="trend-card"
       data-morph=""
       data-hit={hit}
-      aria-label={`${row.coin.name} ($${row.coin.symbol}), trending number ${rank}`}
+      aria-label={`${row.coin.name} ($${row.coin.symbol}), number ${rank} in Spotlight`}
       onClick={(e) => morphFrom(e, key, row.coin.token)}
     >
       <span className="trend-glow" aria-hidden>

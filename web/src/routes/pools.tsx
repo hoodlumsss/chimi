@@ -14,6 +14,7 @@ import { IconArrowDown, IconChevronLeft, IconChevronRight, IconPlus, IconSearch 
 import { PairMark } from "@/components/chimi/pair-mark";
 import { useChimi } from "@/components/chimi/provider";
 import { toast } from "@/components/chimi/toast";
+import { SectionTabs } from "@/components/chimi/section-tabs";
 import { Empty, PageHead } from "@/components/chimi/ui";
 import { LiveNumber } from "@/components/chimi/motion";
 import { pageMeta } from "@/lib/chimi/share-rules";
@@ -250,191 +251,194 @@ function PoolsPage() {
   }
 
   return (
-    <main className="page pt-4 pb-16">
-      <PageHead
-        eyebrow="Liquidity"
-        title="Supply liquidity, collect fees"
-        actions={
-          <>
-            <Link to="/launch" className="btn btn-lg btn-secondary">
-              Launch a coin
-            </Link>
-            {first ? (
-              <Link to="/pool/$address" params={{ address: first.coin.token }} hash="new" className="btn btn-lg btn-primary">
-                <IconPlus size={18} />
-                New position
+    <main className="page pt-6 pb-20 sm:pt-8">
+      <div className="mx-auto w-full max-w-[1120px]">
+        <SectionTabs section="dex" className="mb-7" />
+        <PageHead
+          eyebrow="Liquidity"
+          title="Supply liquidity, collect fees"
+          actions={
+            <>
+              <Link to="/launch" className="btn btn-lg btn-secondary">
+                Launch a coin
               </Link>
-            ) : null}
-          </>
-        }
-      >
-        Add a position on a Chimi pool and earn a share of its swap fee. The launch liquidity itself stays locked.
-      </PageHead>
-
-      <div className="mt-8 grid gap-4 sm:grid-cols-3">
-        <Metric label="Your liquidity" value={account ? <LiveNumber value={liqUsd} format={money} countUp /> : "$0.00"} dim={!account} />
-        <Metric
-          label="Unclaimed fees"
-          value={account ? <LiveNumber value={feeUsd} format={money} countUp /> : "$0.00"}
-          dim={!account}
-          gold={feeUsd > 0}
-          action={
-            <button type="button" disabled={!account || feeUsd <= 0 || busy} onClick={() => void collectAll()} className="btn btn-sm btn-secondary">
-              {busy ? "Collecting…" : "Collect"}
-            </button>
-          }
-        />
-        <Metric label="Open positions" value={String(held.length)} dim={!account} />
-      </div>
-
-      {held.length === 0 ? (
-        <div className="card relative mt-4 overflow-hidden">
-          <div className="pointer-events-none absolute -bottom-24 -left-10 size-72 rounded-full bg-[radial-gradient(closest-side,rgba(227,184,102,.1),transparent)]" />
-          {/* Slow rings spreading on still water behind the empty state's mark. */}
-          <span aria-hidden className="pond-ripple">
-            <i />
-            <i />
-            <i />
-          </span>
-          <Empty
-            mark="유동성"
-            title="No positions yet"
-            action={
-              account ? null : (
-                <button type="button" onClick={() => void connect().catch(() => undefined)} className="btn btn-secondary">
-                  Connect wallet
-                </button>
-              )
-            }
-          >
-            {account ? "You don’t have any liquidity positions. Add one to a Chimi pool to start earning its swap fee." : "Connect a wallet to see positions you can collect from."}
-          </Empty>
-        </div>
-      ) : (
-        <div className="mt-4 grid gap-3">
-          {held.map((position) => {
-            const coin = position.coin!;
-            const row = rowByToken.get(coin.token.toLowerCase());
-            const tick = tickFromSqrtPriceX96(coin.sqrtPriceX96);
-            const inside = tick >= position.tickLower && tick < position.tickUpper;
-            return (
-              <div key={position.id.toString()} className="card flex flex-wrap items-center gap-x-6 gap-y-4 p-4 sm:px-6 sm:py-5">
-                <PairMark symbol={coin.symbol} image={images[coin.token.toLowerCase()]} />
-                <div className="min-w-0 flex-[1_1_180px]">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-[17px] font-semibold">{coin.symbol} / ETH</span>
-                    <span className="chip h-6">v3 · {feeLabel(coin.fee)}</span>
-                    <span className={`chip h-6 ${inside ? "border-ok/25 bg-ok/10 text-ok" : ""}`}>
-                      <span className={`size-1.5 rounded-full ${inside ? "bg-ok" : "bg-muted"}`} />
-                      {inside ? "In range" : "Out of range"}
-                    </span>
-                  </div>
-                  <div className="num mt-1 text-[13px] text-muted">Position #{position.id.toString()}</div>
-                </div>
-                <div className="flex gap-8">
-                  <div>
-                    <div className="text-xs text-muted">Value</div>
-                    <div className="num text-[17px] font-semibold">{money(liquidityValue(position, row))}</div>
-                  </div>
-                  <div>
-                    <div className="text-xs text-muted">Fees</div>
-                    <div className="num text-[17px] font-semibold text-gold">{money(feeValue(position, row, ethUsd))}</div>
-                  </div>
-                </div>
-                <Link to="/pool/$address" params={{ address: coin.token }} hash="new" className="btn btn-secondary">
-                  Manage
+              {first ? (
+                <Link to="/pool/$address" params={{ address: first.coin.token }} hash="new" className="btn btn-lg btn-primary">
+                  <IconPlus size={18} />
+                  New position
                 </Link>
-              </div>
-            );
-          })}
-        </div>
-      )}
-      {note ? <p className="mt-3 text-sm text-muted">{note}</p> : null}
+              ) : null}
+            </>
+          }
+        >
+          Add a position on a Chimi pool and earn a share of its swap fee. The launch liquidity itself stays locked.
+        </PageHead>
 
-      <div className="mt-12 flex flex-wrap items-end justify-between gap-4">
-        <h2 className="text-[26px] leading-none font-semibold tracking-[-0.03em]">Top pools</h2>
-        <div className="flex w-full items-center gap-2 sm:w-auto">
-          <label className="field flex min-h-0 min-w-0 flex-1 items-center gap-2.5 bg-chip py-0 sm:w-[260px] sm:flex-none">
-            <IconSearch size={16} className="shrink-0 text-faint" />
-            <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search pools" aria-label="Search pools" className="h-[38px] min-w-0 flex-1 bg-transparent text-sm outline-none" />
-          </label>
-          {edges.left || edges.right ? (
-            <div className="flex shrink-0 gap-1.5">
-              {(["left", "right"] as const).map((dir) => (
-                <button
-                  key={dir}
-                  type="button"
-                  aria-label={dir === "left" ? "Scroll table left" : "Scroll table right"}
-                  disabled={!edges[dir]}
-                  onClick={() => scroller.current?.scrollBy({ left: dir === "left" ? -180 : 180, behavior: "smooth" })}
-                  className="btn btn-icon btn-secondary"
-                >
-                  {dir === "left" ? <IconChevronLeft size={16} /> : <IconChevronRight size={16} />}
-                </button>
-              ))}
-            </div>
-          ) : null}
+        <div className="mt-8 grid gap-4 sm:grid-cols-3">
+          <Metric label="Your liquidity" value={account ? <LiveNumber value={liqUsd} format={money} countUp /> : "$0.00"} dim={!account} />
+          <Metric
+            label="Unclaimed fees"
+            value={account ? <LiveNumber value={feeUsd} format={money} countUp /> : "$0.00"}
+            dim={!account}
+            gold={feeUsd > 0}
+            action={
+              <button type="button" disabled={!account || feeUsd <= 0 || busy} onClick={() => void collectAll()} className="btn btn-sm btn-secondary">
+                {busy ? "Collecting…" : "Collect"}
+              </button>
+            }
+          />
+          <Metric label="Open positions" value={String(held.length)} dim={!account} />
         </div>
-      </div>
-      <div className="card mt-4 overflow-hidden">
-        <div ref={scroller} className="no-scrollbar overflow-x-auto overscroll-x-contain">
-          <div className="min-w-max">
-            <div className={`${POOL_GRID} th border-b border-line`}>
-              <span className="hidden py-3 pl-5 sm:block">#</span>
-              <span className={`${STICKY} bg-chip py-3 pl-4 sm:pl-2 ${edges.left ? STICKY_SHADOW : ""}`}>Pool</span>
-              {COLUMNS.map(([key, label]) => (
-                <button
-                  key={key}
-                  type="button"
-                  onClick={() => sortBy(key)}
-                  aria-sort={sort === key ? (desc ? "descending" : "ascending") : "none"}
-                  className={`flex items-center justify-end gap-1 py-3 pr-4 text-right whitespace-nowrap transition-colors last:pr-5 hover:text-fg ${sort === key ? "font-semibold text-fg" : ""}`}
-                >
-                  {sort === key ? <IconArrowDown size={11} className={desc ? "" : "rotate-180"} /> : null}
-                  {label}
-                </button>
-              ))}
-            </div>
-            {filtered.map((row, i) => (
-              <Link key={row.coin.token} to="/pool/$address" params={{ address: row.coin.token }} className={`${POOL_GRID} group border-b border-line/70 text-[15px] last:border-0`}>
-                <span className="num hidden py-4 pl-5 text-faint sm:block">{i + 1}</span>
-                <span className={`${STICKY} flex items-center gap-3 bg-chip py-3.5 pl-4 transition-colors group-hover:bg-raise sm:pl-2 ${edges.left ? STICKY_SHADOW : ""}`}>
-                  <PairMark symbol={row.coin.symbol} image={images[row.coin.token.toLowerCase()]} size={32} />
-                  <span className="min-w-0">
-                    <span className="block truncate font-semibold">{row.coin.symbol}/ETH</span>
-                    <span className="block truncate text-[13px] text-muted">v3 · {feeLabel(row.coin.fee)}</span>
-                  </span>
-                </span>
-                <Cell value={compactUsd(row.tvlUsd)} strong />
-                <Cell value={compactUsd(row.vol1d)} />
-                <Cell value={compactUsd(row.vol30d)} />
-                <Cell value={row.ratio === undefined ? "—" : row.ratio.toFixed(row.ratio < 0.1 ? 3 : 2)} muted />
-                <Cell value={pct(row.apr)} tone={row.apr !== undefined && row.apr > 0 ? "text-ok" : undefined} last />
-              </Link>
-            ))}
-            {filtered.length === 0 ? (
-              (loading || loadingRows) && (loading || live.length > 0) ? (
-                <div className="divide-y divide-line/70">
-                  {Array.from({ length: 4 }, (_, i) => (
-                    <div key={i} className="flex items-center gap-4 px-5 py-4">
-                      <span className="skeleton size-8 rounded-full" />
-                      <span className="skeleton h-4 w-32" />
-                      <span className="skeleton ml-auto h-4 w-40" />
+
+        {held.length === 0 ? (
+          <div className="card relative mt-4 overflow-hidden">
+            <div className="pointer-events-none absolute -bottom-24 -left-10 size-72 rounded-full bg-[radial-gradient(closest-side,rgba(227,184,102,.1),transparent)]" />
+            {/* Slow rings spreading on still water behind the empty state's mark. */}
+            <span aria-hidden className="pond-ripple">
+              <i />
+              <i />
+              <i />
+            </span>
+            <Empty
+              mark="유동성"
+              title="No positions yet"
+              action={
+                account ? null : (
+                  <button type="button" onClick={() => void connect().catch(() => undefined)} className="btn btn-secondary">
+                    Connect wallet
+                  </button>
+                )
+              }
+            >
+              {account ? "You don’t have any liquidity positions. Add one to a Chimi pool to start earning its swap fee." : "Connect a wallet to see positions you can collect from."}
+            </Empty>
+          </div>
+        ) : (
+          <div className="mt-4 grid gap-3">
+            {held.map((position) => {
+              const coin = position.coin!;
+              const row = rowByToken.get(coin.token.toLowerCase());
+              const tick = tickFromSqrtPriceX96(coin.sqrtPriceX96);
+              const inside = tick >= position.tickLower && tick < position.tickUpper;
+              return (
+                <div key={position.id.toString()} className="card flex flex-wrap items-center gap-x-6 gap-y-4 p-4 sm:px-6 sm:py-5">
+                  <PairMark symbol={coin.symbol} image={images[coin.token.toLowerCase()]} />
+                  <div className="min-w-0 flex-[1_1_180px]">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-[17px] font-semibold">{coin.symbol} / ETH</span>
+                      <span className="chip h-6">v3 · {feeLabel(coin.fee)}</span>
+                      <span className={`chip h-6 ${inside ? "border-ok/25 bg-ok/10 text-ok" : ""}`}>
+                        <span className={`size-1.5 rounded-full ${inside ? "bg-ok" : "bg-muted"}`} />
+                        {inside ? "In range" : "Out of range"}
+                      </span>
                     </div>
-                  ))}
+                    <div className="num mt-1 text-[13px] text-muted">Position #{position.id.toString()}</div>
+                  </div>
+                  <div className="flex gap-8">
+                    <div>
+                      <div className="text-xs text-muted">Value</div>
+                      <div className="num text-[17px] font-semibold">{money(liquidityValue(position, row))}</div>
+                    </div>
+                    <div>
+                      <div className="text-xs text-muted">Fees</div>
+                      <div className="num text-[17px] font-semibold text-gold">{money(feeValue(position, row, ethUsd))}</div>
+                    </div>
+                  </div>
+                  <Link to="/pool/$address" params={{ address: coin.token }} hash="new" className="btn btn-secondary">
+                    Manage
+                  </Link>
                 </div>
-              ) : (
-                <p className="px-6 py-12 text-center text-[15px] text-muted">{query ? `No pool matches “${query}”.` : "No Chimi pools yet."}</p>
-              )
+              );
+            })}
+          </div>
+        )}
+        {note ? <p className="mt-3 text-sm text-muted">{note}</p> : null}
+
+        <div className="mt-12 flex flex-wrap items-end justify-between gap-4">
+          <h2 className="text-[26px] leading-none font-semibold tracking-[-0.03em]">Top pools</h2>
+          <div className="flex w-full items-center gap-2 sm:w-auto">
+            <label className="field flex min-h-0 min-w-0 flex-1 items-center gap-2.5 bg-chip py-0 sm:w-[260px] sm:flex-none">
+              <IconSearch size={16} className="shrink-0 text-faint" />
+              <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search pools" aria-label="Search pools" className="h-[38px] min-w-0 flex-1 bg-transparent text-sm outline-none" />
+            </label>
+            {edges.left || edges.right ? (
+              <div className="flex shrink-0 gap-1.5">
+                {(["left", "right"] as const).map((dir) => (
+                  <button
+                    key={dir}
+                    type="button"
+                    aria-label={dir === "left" ? "Scroll table left" : "Scroll table right"}
+                    disabled={!edges[dir]}
+                    onClick={() => scroller.current?.scrollBy({ left: dir === "left" ? -180 : 180, behavior: "smooth" })}
+                    className="btn btn-icon btn-secondary"
+                  >
+                    {dir === "left" ? <IconChevronLeft size={16} /> : <IconChevronRight size={16} />}
+                  </button>
+                ))}
+              </div>
             ) : null}
           </div>
         </div>
+        <div className="card mt-4 overflow-hidden">
+          <div ref={scroller} className="no-scrollbar overflow-x-auto overscroll-x-contain">
+            <div className="min-w-max">
+              <div className={`${POOL_GRID} th border-b border-line`}>
+                <span className="hidden py-3 pl-5 sm:block">#</span>
+                <span className={`${STICKY} bg-chip py-3 pl-4 sm:pl-2 ${edges.left ? STICKY_SHADOW : ""}`}>Pool</span>
+                {COLUMNS.map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => sortBy(key)}
+                    aria-sort={sort === key ? (desc ? "descending" : "ascending") : "none"}
+                    className={`flex items-center justify-end gap-1 py-3 pr-4 text-right whitespace-nowrap transition-colors last:pr-5 hover:text-fg ${sort === key ? "font-semibold text-fg" : ""}`}
+                  >
+                    {sort === key ? <IconArrowDown size={11} className={desc ? "" : "rotate-180"} /> : null}
+                    {label}
+                  </button>
+                ))}
+              </div>
+              {filtered.map((row, i) => (
+                <Link key={row.coin.token} to="/pool/$address" params={{ address: row.coin.token }} className={`${POOL_GRID} group border-b border-line/70 text-[15px] last:border-0`}>
+                  <span className="num hidden py-4 pl-5 text-faint sm:block">{i + 1}</span>
+                  <span className={`${STICKY} flex items-center gap-3 bg-chip py-3.5 pl-4 transition-colors group-hover:bg-raise sm:pl-2 ${edges.left ? STICKY_SHADOW : ""}`}>
+                    <PairMark symbol={row.coin.symbol} image={images[row.coin.token.toLowerCase()]} size={32} />
+                    <span className="min-w-0">
+                      <span className="block truncate font-semibold">{row.coin.symbol}/ETH</span>
+                      <span className="block truncate text-[13px] text-muted">v3 · {feeLabel(row.coin.fee)}</span>
+                    </span>
+                  </span>
+                  <Cell value={compactUsd(row.tvlUsd)} strong />
+                  <Cell value={compactUsd(row.vol1d)} />
+                  <Cell value={compactUsd(row.vol30d)} />
+                  <Cell value={row.ratio === undefined ? "—" : row.ratio.toFixed(row.ratio < 0.1 ? 3 : 2)} muted />
+                  <Cell value={pct(row.apr)} tone={row.apr !== undefined && row.apr > 0 ? "text-ok" : undefined} last />
+                </Link>
+              ))}
+              {filtered.length === 0 ? (
+                (loading || loadingRows) && (loading || live.length > 0) ? (
+                  <div className="divide-y divide-line/70">
+                    {Array.from({ length: 4 }, (_, i) => (
+                      <div key={i} className="flex items-center gap-4 px-5 py-4">
+                        <span className="skeleton size-8 rounded-full" />
+                        <span className="skeleton h-4 w-32" />
+                        <span className="skeleton ml-auto h-4 w-40" />
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="px-6 py-12 text-center text-[15px] text-muted">{query ? `No pool matches “${query}”.` : "No Chimi pools yet."}</p>
+                )
+              ) : null}
+            </div>
+          </div>
+        </div>
+        <p className="mt-3 max-w-4xl text-xs leading-relaxed text-faint">
+          TVL is each pool’s ETH and token reserves at the pool price. Volume is the ETH side of on-chain swaps, read from the GIWA explorer. Pool APR is 1D fees × 365 ÷ TVL at the pool’s fee tier.
+          {noPrice ? " The ETH price didn’t load, so USD columns show —." : ""}
+          {missing30d ? " The explorer couldn’t be reached, so 30D volume shows — (the chain RPC only returns about a day of swaps)." : ""}
+        </p>
       </div>
-      <p className="mt-3 max-w-4xl text-xs leading-relaxed text-faint">
-        TVL is each pool’s ETH and token reserves at the pool price. Volume is the ETH side of on-chain swaps, read from the GIWA explorer. Pool APR is 1D fees × 365 ÷ TVL at the pool’s fee tier.
-        {noPrice ? " The ETH price didn’t load, so USD columns show —." : ""}
-        {missing30d ? " The explorer couldn’t be reached, so 30D volume shows — (the chain RPC only returns about a day of swaps)." : ""}
-      </p>
     </main>
   );
 }

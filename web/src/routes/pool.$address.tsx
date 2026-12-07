@@ -189,7 +189,7 @@ function PoolPage() {
     <main className="page pt-4 pb-16">
       <nav className="flex items-center gap-1.5 text-sm text-muted" aria-label="Breadcrumb">
         <Link to="/pools" className="hover:text-fg">
-          Pools
+          Liquidity
         </Link>
         <IconChevronRight size={13} className="text-faint" />
         <span className="text-fg">{coin.symbol} / ETH</span>

@@ -21,9 +21,9 @@ const ROOF_SCENE: Scene = { still: "/banner.webp", loop: ROOF.wide, narrow: ROOF
 
 /**
  * One scene per tab, all from the same night as the roof: a bridge to cross for DEX (Swap and Locks) and Bridge, a pond
- * for Pools, the old observatory for Analytics, a hillside of houses for Houses, lanterns going up for Points (inside
- * Houses, but with its own night) and a gate standing ajar for Launch. The board and the traders share the roof with
- * the feed.
+ * for Liquidity (inside DEX, with its own night), the old observatory for Analytics, a hillside of houses for Houses,
+ * lanterns going up for Points (inside Houses, with its own night too) and a gate standing ajar for Launch. The board
+ * and the traders share the roof with the feed.
  */
 const SCENES: Record<string, Scene> = {
   "/clubhouse": ROOF_SCENE,

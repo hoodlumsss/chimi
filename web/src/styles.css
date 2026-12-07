@@ -2291,6 +2291,23 @@ li.lead-row:last-child {
     transform: scale(0.92);
   }
 }
+/* A narrow phone: the section's name gives way to its pages, which slide sideways if they still don't fit. */
+.section-tabs {
+  min-width: 0;
+}
+.section-tabs .seg {
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.section-tabs .seg::-webkit-scrollbar {
+  display: none;
+}
+@media (max-width: 379px) {
+  .section-tabs-name {
+    display: none;
+  }
+}
 
 /*
  * The bar over the board. On a phone: the filter, the order and the layout toggle on one line, then search and the

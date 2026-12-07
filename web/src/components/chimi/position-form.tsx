@@ -701,7 +701,7 @@ export function PositionDesk({
   return (
     <section className="page pt-4 pb-16">
       <nav className="flex flex-wrap items-center gap-1.5 text-sm text-muted" aria-label="Breadcrumb">
-        <Link to="/pools" className="hover:text-fg">Pools</Link>
+        <Link to="/pools" className="hover:text-fg">Liquidity</Link>
         <IconChevronRight size={13} className="text-faint" />
         <button type="button" onClick={() => onBack?.()} className="hover:text-fg">{coin.symbol} / ETH</button>
         <IconChevronRight size={13} className="text-faint" />

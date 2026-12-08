@@ -819,6 +819,37 @@
   scale: 1.3;
   outline: none;
 }
+/* Someone who shared the coin on X: their face in a light ring, X's mark on the rim. */
+.chart-callout {
+  --ring: var(--color-fg);
+  width: var(--callout, 28px);
+  height: var(--callout, 28px);
+  background: var(--color-chip);
+}
+.chart-callout-face {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  border-radius: 999px;
+  object-fit: cover;
+  font-size: 12px;
+  font-weight: 700;
+  color: #fff;
+}
+.chart-callout-x {
+  position: absolute;
+  right: -4px;
+  bottom: -4px;
+  display: grid;
+  place-items: center;
+  width: 13px;
+  height: 13px;
+  border-radius: 999px;
+  background: #000;
+  box-shadow: 0 0 0 1.5px rgba(255, 255, 255, 0.85);
+  color: #fff;
+}
 .chart-bubble-star {
   position: absolute;
   right: -5px;

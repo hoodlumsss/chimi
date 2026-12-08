@@ -6,6 +6,9 @@
  * A post belongs to a coin when it comes from the X account the coin's creator linked on the coin page, or when it
  * links to the coin's page on Chimi or names its contract address. Posts that only say a ticker ("$DAL") are left
  * out: tickers are shared with other coins and stocks, and anyone can post one.
+ *
+ * A post that shares a coin's address or a link to its page is a callout: it is marked on the coin's chart where it
+ * was posted, replies included, and kept far longer than the rest.
  */
 
 export type XMedia = { kind: "photo" | "video" | "gif"; url: string; width?: number; height?: number };
@@ -21,6 +24,10 @@ export type XPost = {
   token: string;
   /** Why it belongs to the coin: from the coin's own account, a link to its page, or its contract address. */
   via: "account" | "link" | "address";
+  /** It shares the coin's contract address or a link to its page (whoever posted it): a callout, marked on the chart. */
+  callout?: true;
+  /** It answers another post; `to` is the account answered, when X says. */
+  reply?: { to?: string };
   url: string;
   /** Unix seconds. */
   time: number;
@@ -64,6 +71,7 @@ export type RawTweet = {
   replyCount?: unknown;
   viewCount?: unknown;
   isReply?: unknown;
+  inReplyToUsername?: unknown;
   isRetweet?: unknown;
   retweeted_tweet?: unknown;
   possiblySensitive?: unknown;
@@ -85,8 +93,12 @@ export const SEARCH_HOSTS = ["chimi.club", "chimi-sage.vercel.app"];
 export const X_MIN_FOLLOWERS = 10;
 /** How long a post stays. */
 export const X_KEEP_S = 7 * 24 * 60 * 60;
-/** How many posts the server keeps at most. */
+/** How long a callout stays: as long as a chart reaches back, near enough. */
+export const X_CALLOUT_KEEP_S = 90 * 24 * 60 * 60;
+/** How many posts the server keeps at most, besides the callouts. */
 export const X_MAX_POSTS = 400;
+/** How many callouts the server keeps at most. */
+export const X_MAX_CALLOUTS = 400;
 /** How many of one coin's posts the feed shows at once, so one busy account can't fill it. */
 export const X_PER_COIN_IN_FEED = 3;
 /** How much of a post's words are kept. */
@@ -134,7 +146,8 @@ export function orQueries(terms: readonly string[], tail: string, max = X_QUERY_
 
 /**
  * Every search one look at X takes, for posts since `since` (unix seconds): one set for the coins' own accounts, one
- * for links to Chimi and the coins' contract addresses. Replies and reposts are left out of both. Accounts in
+ * for links to Chimi and the coins' contract addresses. Reposts are left out of both, and replies out of the first: a
+ * reply that shares a coin's address is a callout like any other post. Accounts in
  * `newHandles` (just linked to a coin) are searched on their own from `newSince` instead, so their recent posts come in
  * too and not only the ones after the link.
  */
@@ -146,7 +159,7 @@ export function xSearches(input: {
   newSince?: number;
   hosts?: readonly string[];
 }): string[] {
-  const tail = (since: number) => `-filter:replies -filter:retweets since_time:${Math.floor(since)}`;
+  const tail = (since: number, replies = false) => `${replies ? "" : "-filter:replies "}-filter:retweets since_time:${Math.floor(since)}`;
   const unique = (list: readonly string[]) => [...new Map(list.filter((h) => X_HANDLE_RE.test(h)).map((h) => [lower(h), h])).values()];
   const fresh = unique(input.newHandles ?? []);
   const isFresh = new Set(fresh.map(lower));
@@ -161,7 +174,7 @@ export function xSearches(input: {
       fresh.map((h) => `from:${h}`),
       tail(Math.min(input.newSince ?? input.since, input.since)),
     ),
-    ...orQueries([...(input.hosts ?? SEARCH_HOSTS).map((h) => `url:${h}`), ...tokens.map((t) => `"${t}"`)], tail(input.since)),
+    ...orQueries([...(input.hosts ?? SEARCH_HOSTS).map((h) => `url:${h}`), ...tokens.map((t) => `"${t}"`)], tail(input.since, true)),
   ];
 }
 
@@ -271,8 +284,8 @@ export function coinInLink(href: string, hosts: readonly string[] = CHIMI_HOSTS)
 
 /**
  * A post as found, as the posts it makes: one for each coin it is about, none when it is about no coin here or isn't
- * fit to show (a repost, a protected or gone account, a stranger's reply, a stranger with almost no followers, or a
- * post X marks as sensitive).
+ * fit to show (a repost, a protected or gone account, a stranger with almost no followers, or a post X marks as
+ * sensitive). A stranger's post is only ever about a coin it names, so their replies are kept: they are callouts.
  */
 export function readTweet(raw: RawTweet, index: CoinIndex, minFollowers = X_MIN_FOLLOWERS): XPost[] {
   const id = str(raw.id);
@@ -288,18 +301,25 @@ export function readTweet(raw: RawTweet, index: CoinIndex, minFollowers = X_MIN_
   const about = new Map<string, XPost["via"]>();
   for (const token of index.handles.get(lower(handle)) ?? []) about.set(token, "account");
   const own = about.size > 0;
-  if (!own && (raw.isReply === true || raw.possiblySensitive === true || followers < minFollowers)) return [];
+  if (!own && (raw.possiblySensitive === true || followers < minFollowers)) return [];
 
   const { text, links } = xText(raw);
+  // The coins the post names, by a link to the page or the address, whoever posted it.
+  const named = new Set<string>();
   for (const u of Array.isArray(raw.entities?.urls) ? raw.entities!.urls! : []) {
     const token = coinInLink(str(u.expanded_url), index.hosts);
-    if (token && index.tokens.has(token) && !about.has(token)) about.set(token, "link");
+    if (!token || !index.tokens.has(token)) continue;
+    named.add(token);
+    if (!about.has(token)) about.set(token, "link");
   }
   for (const m of str(raw.text).matchAll(/0x[0-9a-fA-F]{40}/g)) {
     const token = lower(m[0]);
-    if (index.tokens.has(token) && !about.has(token)) about.set(token, "address");
+    if (!index.tokens.has(token)) continue;
+    named.add(token);
+    if (!about.has(token)) about.set(token, "address");
   }
   if (about.size === 0) return [];
+  const to = str(raw.inReplyToUsername);
 
   const avatar = str(author.profilePicture);
   const base = {
@@ -319,8 +339,9 @@ export function readTweet(raw: RawTweet, index: CoinIndex, minFollowers = X_MIN_
     reposts: count(raw.retweetCount),
     replies: count(raw.replyCount),
     views: count(raw.viewCount),
+    ...(raw.isReply === true ? { reply: X_HANDLE_RE.test(to) ? { to } : {} } : {}),
   };
-  return [...about].map(([token, via]) => ({ ...base, token, via }));
+  return [...about].map(([token, via]) => ({ ...base, token, via, ...(named.has(token) ? { callout: true as const } : {}) }));
 }
 
 export const postKey = (p: { id: string; token: string }) => `${p.id}:${p.token}`;
@@ -330,32 +351,53 @@ export function isHidden(p: XPost, hidden: ReadonlySet<string>): boolean {
   return hidden.has(p.id) || hidden.has(`@${lower(p.handle)}`);
 }
 
+/** How long, and how many of, a kind of post the server keeps. */
+export type Keep = { s: number; max: number };
+
 /**
  * What the server keeps after a look: the posts it had and the ones just found (a post found again brings its newer
- * counts), less the ones older than `keepS`, dated ahead of `now`, or taken down; newest first, `max` at most.
+ * counts), less the ones dated ahead of `now`, taken down, or older than their kind is kept (callouts `calls`, the
+ * rest `rest`); newest first, at most each kind's `max`.
  */
-export function mergePosts(prev: readonly XPost[], found: readonly XPost[], now: number, hidden: readonly string[] = [], keepS = X_KEEP_S, max = X_MAX_POSTS): XPost[] {
+export function mergePosts(
+  prev: readonly XPost[],
+  found: readonly XPost[],
+  now: number,
+  hidden: readonly string[] = [],
+  rest: Keep = { s: X_KEEP_S, max: X_MAX_POSTS },
+  calls: Keep = { s: X_CALLOUT_KEEP_S, max: X_MAX_CALLOUTS },
+): XPost[] {
   const byKey = new Map<string, XPost>();
   for (const p of prev) byKey.set(postKey(p), p);
   for (const p of found) byKey.set(postKey(p), p);
   const down = new Set(hidden.map(lower));
+  const left = { rest: rest.max, calls: calls.max };
   return [...byKey.values()]
-    .filter((p) => now - p.time <= keepS && p.time <= now + 300 && !isHidden(p, down))
+    .filter((p) => now - p.time <= (p.callout ? calls : rest).s && p.time <= now + 300 && !isHidden(p, down))
     .sort((a, b) => b.time - a.time || (a.id < b.id ? 1 : a.id > b.id ? -1 : a.token < b.token ? -1 : 1))
-    .slice(0, max);
+    .filter((p) => (p.callout ? left.calls-- : left.rest--) > 0);
 }
 
-/** The posts the feed shows: newest first, `perCoin` of each coin at most. */
+/** The posts the feed shows: newest first, `perCoin` of each coin at most, and no replies. */
 export function xForFeed(posts: readonly XPost[], perCoin = X_PER_COIN_IN_FEED): XPost[] {
   const shown = new Map<string, number>();
   const out: XPost[] = [];
   for (const p of [...posts].sort((a, b) => b.time - a.time)) {
+    if (p.reply) continue;
     const n = shown.get(p.token) ?? 0;
     if (n >= perCoin) continue;
     shown.set(p.token, n + 1);
     out.push(p);
   }
   return out;
+}
+
+/** A coin's callouts, oldest first: the posts that share its address or a link to its page, each once. */
+export function calloutsOf(posts: readonly XPost[], token: string): XPost[] {
+  const t = lower(token);
+  const byId = new Map<string, XPost>();
+  for (const p of posts) if (p.token === t && p.callout && !byId.has(p.id)) byId.set(p.id, p);
+  return [...byId.values()].sort((a, b) => a.time - b.time || (a.id < b.id ? -1 : 1));
 }
 
 /** "@chimi" or a post id the operator wants down, in the form `hidden` keeps it. undefined when it is neither. */

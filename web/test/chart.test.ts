@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { buildCandles, pickBubbles, pickInterval, stackBubbles, type Mark, type Tick } from "../src/lib/chimi/chart-rules.ts";
+import { buildCandles, pickBubbles, pickInterval, stackBubbles, valueAt, type Mark, type Tick } from "../src/lib/chimi/chart-rules.ts";
 
 const tick = (time: number, after: number, extra: Partial<Tick> = {}): Tick => ({ time, after, volume: 1, buy: true, ...extra });
 
@@ -79,36 +79,44 @@ const FRIEND = "0x" + "f".repeat(40);
 const wallet = (n: number) => "0x" + n.toString(16).padStart(40, "0");
 const mark = (key: string, time: number, w: string, eth = 1, buy = true): Mark => ({ key, time, wallet: w, buy, eth });
 
-test("bubbles say whose trade it is", () => {
-  const out = pickBubbles(
-    [mark("a", 1, ME.toUpperCase().replace("0X", "0x")), mark("b", 2, DEV), mark("c", 3, FRIEND), mark("d", 4, wallet(9))],
-    { me: ME, creator: DEV, following: [FRIEND.toUpperCase().replace("0X", "0x")] },
-    "all",
-  );
+test("bubbles say whose trade it is, and strangers' trades are never marked", () => {
+  const marks = [mark("a", 1, ME.toUpperCase().replace("0X", "0x")), mark("b", 2, DEV), mark("c", 3, FRIEND), mark("d", 4, wallet(9))];
+  const who = { me: ME, creator: DEV, following: [FRIEND.toUpperCase().replace("0X", "0x")] };
   assert.deepEqual(
-    out.map((b) => b.kind),
-    ["you", "dev", "following", "other"],
+    pickBubbles(marks, who, "following").map((b) => `${b.key}:${b.kind}`),
+    ["a:you", "b:dev", "c:following"],
   );
-});
-
-test("following mode leaves strangers out, and off shows nothing", () => {
-  const marks = [mark("a", 1, ME), mark("b", 2, DEV), mark("c", 3, FRIEND), mark("d", 4, wallet(9))];
-  const who = { me: ME, creator: DEV, following: [FRIEND] };
+  // On callouts only your trades and the creator's are marked; the callouts themselves come from X.
   assert.deepEqual(
-    pickBubbles(marks, who, "following").map((b) => b.key),
-    ["a", "b", "c"],
+    pickBubbles(marks, who, "callouts").map((b) => `${b.key}:${b.kind}`),
+    ["a:you", "b:dev"],
   );
   assert.deepEqual(pickBubbles(marks, who, "off"), []);
 });
 
-test("when there are too many, strangers' smallest trades go first", () => {
-  const marks = [mark("dev", 5, DEV, 0.001), mark("me", 6, ME, 0.001), ...Array.from({ length: 10 }, (_, i) => mark(`s${i}`, 10 + i, wallet(i + 1), i + 1))];
-  const out = pickBubbles(marks, { me: ME, creator: DEV }, "all", 5);
-  assert.equal(out.length, 5);
+test("when there are too many, the smallest trades go first, yours and the creator's last", () => {
+  const marks = [mark("dev", 5, DEV, 0.001), mark("me", 6, ME, 0.001), ...Array.from({ length: 10 }, (_, i) => mark(`f${i}`, 10 + i, FRIEND, i + 1))];
+  const out = pickBubbles(marks, { me: ME, creator: DEV, following: [FRIEND] }, "following", 5);
   assert.deepEqual(
     out.map((b) => b.key),
-    ["dev", "me", "s7", "s8", "s9"],
+    ["dev", "me", "f7", "f8", "f9"],
   );
+});
+
+test("the value at a moment is where the last trade before it left the coin", () => {
+  const ticks: Tick[] = [
+    { time: 100, before: 1, after: 2, volume: 1, buy: true },
+    { time: 200, after: 3, volume: 1, buy: true },
+    { time: 200, after: 4, volume: 1, buy: true },
+    { time: 300, after: 2.5, volume: 1, buy: false },
+  ];
+  assert.equal(valueAt(ticks, 50), 1);
+  assert.equal(valueAt(ticks, 100), 2);
+  assert.equal(valueAt(ticks, 199), 2);
+  assert.equal(valueAt(ticks, 200), 4);
+  assert.equal(valueAt(ticks, 9_999), 2.5);
+  assert.equal(valueAt([{ time: 10, after: 7, volume: 1, buy: true }], 0), 7);
+  assert.equal(valueAt([], 10), undefined);
 });
 
 test("bubbles in one column stack upward instead of covering each other", () => {

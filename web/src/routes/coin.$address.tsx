@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { formatEther, parseEther, type Address } from "viem";
 import { POOL_FEE, erc20Abi, giwaChain } from "@/lib/chimi/chain";
 import { publicClient } from "@/lib/chimi/client";
-import { buildCandles, INTERVALS, intervalSeconds, pickBubbles, pickInterval, type BubbleMode, type IntervalKey, type Tick } from "@/lib/chimi/chart-rules";
+import { buildCandles, INTERVALS, intervalSeconds, pickBubbles, pickInterval, valueAt, type BubbleMode, type IntervalKey, type Tick } from "@/lib/chimi/chart-rules";
 import { followingOf } from "@/lib/chimi/follow-rules";
 import { useFollows } from "@/lib/chimi/follows";
 import { ago, amountText, compactCount, compactUsd, ethText, money, tokenUsd } from "@/lib/chimi/format";
@@ -15,7 +15,7 @@ import { saveTokenMeta, shrinkImage } from "@/lib/chimi/meta";
 import { quoteTrade, useQuote } from "@/lib/chimi/quote";
 import { impactLevel, impactText, minimumOut, priceImpact } from "@/lib/chimi/quote-rules";
 import { publishTokenProfile, refreshTokenProfiles, sharedStorageEnabled, useTokenProfile } from "@/lib/chimi/token-image";
-import { CandleChart, type ChartBubble } from "@/components/chimi/candle-chart";
+import { CandleChart, type ChartBubble, type ChartCallout } from "@/components/chimi/candle-chart";
 import {
   IconArrowDown,
   IconBroadcast,
@@ -42,7 +42,7 @@ import { StreamIdle, StreamSheet, StreamStage } from "@/components/chimi/stream"
 import { platformName } from "@/lib/chimi/stream-rules";
 import { useStream } from "@/lib/chimi/streams";
 import { useCoinXPosts } from "@/lib/chimi/x";
-import { xHandleOf } from "@/lib/chimi/x-rules";
+import { calloutsOf, xHandleOf } from "@/lib/chimi/x-rules";
 import { XPostCard } from "@/components/chimi/x-post";
 import { FlywheelCard } from "@/components/chimi/flywheel-card";
 import { BurnCard } from "@/components/chimi/burn-card";
@@ -139,7 +139,7 @@ function CoinPage() {
   const [picked, setPicked] = useState<IntervalKey | null>(null);
   const [unit, setUnit] = useState<"mcap" | "price">("mcap");
   const [chartKind, setChartKind] = useState<"candles" | "line">("candles");
-  const [traders, setTraders] = useState<BubbleMode>("all");
+  const [traders, setTraders] = useState<BubbleMode>("callouts");
   // What is said about the coin leads, with the day's trades between the threads; the full lists are a tab away.
   const [panel, setPanel] = useState<"comments" | "trades" | "holders" | "x">(search.tab ?? "comments");
   const thread = useComments(coin && !coin.preview ? coin.token : undefined);
@@ -313,9 +313,19 @@ function CoinPage() {
       const s = byKey.get(b.key)!;
       return { ...b, candle: Math.floor(b.time / seconds) * seconds, value: priceOf(s.sqrtPriceX96) * per, tokens: Number(s.tokenAmount) / 1e18 };
     });
+    // Who shared the coin on X, marked where the coin stood when they posted.
+    const last = candles[candles.length - 1]?.time ?? 0;
+    const callouts: ChartCallout[] =
+      traders === "callouts" && coin
+        ? calloutsOf(xPosts ?? [], coin.token).flatMap((post) => {
+            const candle = Math.floor(post.time / seconds) * seconds;
+            const value = valueAt(ticks, post.time);
+            return candle >= from && candle <= last && value !== undefined ? [{ key: `x:${post.id}`, candle, value, post }] : [];
+          })
+        : [];
     const athEth = all.reduce((max, s) => Math.max(max, priceOf(s.sqrtPriceX96) * SUPPLY), capEth);
-    return { interval, candles, bubbles, athEth };
-  }, [history, picked, unit, traders, ethUsd, coin, account, following, capEth]);
+    return { interval, candles, bubbles, callouts, athEth };
+  }, [history, picked, unit, traders, ethUsd, coin, account, following, capEth, xPosts]);
 
   let parsed = 0n;
   let badAmount = false;
@@ -566,11 +576,11 @@ function CoinPage() {
               </p>
             </div>
             <Seg
-              label="Traders on the chart"
+              label="What the chart marks"
               value={traders}
               onChange={setTraders}
               options={[
-                ["all", "All traders"],
+                ["callouts", "Callouts"],
                 ["following", "Following"],
                 ["off", "Hide"],
               ]}
@@ -601,6 +611,7 @@ function CoinPage() {
               <CandleChart
                 candles={chart.candles}
                 bubbles={chart.bubbles}
+                callouts={chart.callouts}
                 kind={chartKind}
                 view={coin.token + ":" + chart.interval + ":" + unit}
                 label={coin.symbol + " · " + chart.interval}

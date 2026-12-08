@@ -1,9 +1,10 @@
 import { Link } from "@tanstack/react-router";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type MouseEvent } from "react";
 import type { IChartApi, ISeriesApi, LogicalRange, MouseEventParams, Time, UTCTimestamp } from "lightweight-charts";
 import { stackBubbles, type Bubble, type Candle } from "@/lib/chimi/chart-rules";
 import { ago, compactCount, ethText, money } from "@/lib/chimi/format";
-import { IconChevronLeft, IconChevronRight, IconMinus, IconPlus, IconReset } from "@/components/chimi/icons";
+import type { XPost } from "@/lib/chimi/x-rules";
+import { IconChevronLeft, IconChevronRight, IconMinus, IconPlus, IconReset, IconX } from "@/components/chimi/icons";
 import { Blockie, walletGradient } from "@/components/chimi/ui";
 
 /** A trade marked on the chart: who, which way, and where it sits. */
@@ -16,25 +17,41 @@ export type ChartBubble = Bubble & {
   name?: string | null;
 };
 
+/** A post on X that shared the coin (calloutsOf in x-rules.ts), marked where the coin stood when it was posted. */
+export type ChartCallout = {
+  key: string;
+  /** The candle it was posted in (that candle's start time). */
+  candle: number;
+  /** The coin's value when it was posted, in the unit being charted. */
+  value: number;
+  post: XPost;
+};
+
 const UP = "#45c796";
 const DOWN = "#f0616d";
 const GOLD = "#e3b866";
-const KIND_Z: Record<Bubble["kind"], number> = { other: 1, following: 2, dev: 3, you: 4 };
-const KIND_LABEL: Record<Bubble["kind"], string | null> = { you: "You", dev: "Creator", following: "Following", other: null };
+const KIND_Z: Record<Bubble["kind"], number> = { following: 2, dev: 3, you: 4 };
+const KIND_LABEL: Record<Bubble["kind"], string> = { you: "You", dev: "Creator", following: "Following" };
+/** Callouts sit under the trades, which are fewer and the reader's own. */
+const CALLOUT_Z = 1;
+/** Half a tip's width, to keep it inside the chart: a trade's, and a callout's. */
+const HALF_TIP = { trade: 124, callout: 144 };
 
 /** The chart shows local time: the library draws whatever it is given as UTC, so times are shifted on the way in. */
 const zoneShift = () => -new Date().getTimezoneOffset() * 60;
 
-type Tip = { bubble: ChartBubble; x: number; y: number; below: boolean };
+type Tip = ({ bubble: ChartBubble; callout?: undefined } | { callout: ChartCallout; bubble?: undefined }) & { x: number; y: number; below: boolean };
 
 /**
  * A coin's candle chart: candles or a line, volume underneath, the open/high/low/close of whichever candle the
- * pointer is on, and the traders marked where they traded. It is drawn with TradingView's Lightweight Charts,
+ * pointer is on, your and the creator's trades marked where they traded, and the posts on X that shared the coin
+ * marked where they were posted (callouts). It is drawn with TradingView's Lightweight Charts,
  * loaded only when a chart is on the page. Drag to move through time, scroll or pinch to zoom.
  */
 export function CandleChart({
   candles,
   bubbles,
+  callouts = [],
   kind,
   view,
   label,
@@ -48,6 +65,7 @@ export function CandleChart({
 }: {
   candles: Candle[];
   bubbles: ChartBubble[];
+  callouts?: ChartCallout[];
   kind: "candles" | "line";
   /** Changes when the chart should forget where it was scrolled to: another coin, interval or unit. */
   view: string;
@@ -80,9 +98,10 @@ export function CandleChart({
   const [tip, setTip] = useState<Tip | null>(null);
 
   // What the handlers below need, kept current without re-subscribing them.
-  const live = useRef({ candles, bubbles, kind, format, axis, volumeText, byTime: new Map<number, Candle>(), shift: 0, shownView: "" });
+  const live = useRef({ candles, bubbles, callouts, kind, format, axis, volumeText, byTime: new Map<number, Candle>(), shift: 0, shownView: "" });
   live.current.candles = candles;
   live.current.bubbles = bubbles;
+  live.current.callouts = callouts;
   live.current.kind = kind;
   live.current.format = format;
   live.current.axis = axis;
@@ -111,7 +130,7 @@ export function CandleChart({
     put("v", live.current.volumeText(c.volume));
   }, []);
 
-  /** Puts every bubble where its trade is, stacking the ones that share a candle. */
+  /** Puts every bubble where its trade is and every callout where it was posted, stacking the ones that share a candle. */
   const place = useCallback(() => {
     const now = api.current;
     const box = layer.current;
@@ -122,25 +141,33 @@ export function CandleChart({
     box.style.width = `${width}px`;
     box.style.height = `${Math.max(0, (holder.current?.clientHeight ?? 0) - scale.height())}px`;
     const size = box.clientWidth < 480 ? 18 : 22;
+    // A callout is a face, so it is drawn a little bigger than a trade.
+    const face = size + 6;
     box.style.setProperty("--bubble", `${size}px`);
-    const shown: { el: HTMLElement; x: number; y: number }[] = [];
-    for (const b of live.current.bubbles) {
-      const el = nodes.current.get(b.key);
-      if (!el) continue;
-      const x = scale.timeToCoordinate((b.candle + live.current.shift) as UTCTimestamp);
-      const y = series.priceToCoordinate(b.value);
-      if (x === null || y === null || x < -size || x > width + size) {
-        el.style.display = "none";
-        continue;
+    box.style.setProperty("--callout", `${face}px`);
+    const shown: { el: HTMLElement; x: number; y: number; half: number }[] = [];
+    const put = (marks: readonly { key: string; candle: number; value: number }[], half: number) => {
+      for (const m of marks) {
+        const el = nodes.current.get(m.key);
+        if (!el) continue;
+        const x = scale.timeToCoordinate((m.candle + live.current.shift) as UTCTimestamp);
+        const y = series.priceToCoordinate(m.value);
+        if (x === null || y === null || x < -half * 2 || x > width + half * 2) {
+          el.style.display = "none";
+          continue;
+        }
+        shown.push({ el, x, y, half });
       }
-      shown.push({ el, x, y });
-    }
-    const ys = stackBubbles(shown, size * 0.82, size, size / 2 + 3);
-    shown.forEach(({ el, x }, i) => {
+    };
+    put(live.current.bubbles, size / 2);
+    put(live.current.callouts, face / 2);
+    const step = (live.current.callouts.length > 0 ? face : size) * 0.82;
+    const ys = stackBubbles(shown, step, size, face / 2 + 3);
+    shown.forEach(({ el, x, half }, i) => {
       el.style.display = "";
       // Placed with `translate`, not `transform`: the hover's `scale` then grows the bubble about its own centre. With
       // `transform` the scale also stretched the offset, so a hovered bubble leapt away from the pointer and flickered.
-      el.style.translate = `${Math.round(x - size / 2)}px ${Math.round(ys[i]! - size / 2)}px`;
+      el.style.translate = `${Math.round(x - half)}px ${Math.round(ys[i]! - half)}px`;
     });
   }, []);
 
@@ -291,7 +318,7 @@ export function CandleChart({
   // Bubbles are placed after React has made (or removed) their elements.
   useEffect(() => {
     if (ready) settle();
-  }, [ready, bubbles, settle]);
+  }, [ready, bubbles, callouts, settle]);
 
   const span = (factor: number) => {
     const scale = api.current?.chart.timeScale();
@@ -317,18 +344,29 @@ export function CandleChart({
   const byTouch = useRef(false);
   /** The bubble a finger has tapped once. */
   const armed = useRef<string | null>(null);
-  const show = (bubble: ChartBubble, el: HTMLElement) => {
+  const show = (what: { bubble: ChartBubble } | { callout: ChartCallout }, el: HTMLElement) => {
     const frameBox = root.current?.getBoundingClientRect();
     if (!frameBox) return;
     const box = el.getBoundingClientRect();
-    const x = Math.min(Math.max(box.left + box.width / 2 - frameBox.left, 124), Math.max(124, frameBox.width - 124));
+    const half = "callout" in what ? HALF_TIP.callout : HALF_TIP.trade;
+    // A callout's card is taller, so it drops below a mark nearer the bottom.
+    const room = "callout" in what ? 200 : 132;
+    const x = Math.min(Math.max(box.left + box.width / 2 - frameBox.left, half), Math.max(half, frameBox.width - half));
     const top = box.top - frameBox.top;
-    setTip({ bubble, x, y: top < 132 ? top + box.height + 10 : top - 10, below: top < 132 });
+    setTip({ ...what, x, y: top < room ? top + box.height + 10 : top - 10, below: top < room });
   };
+  /** With a finger there is no hover: the first tap says who it is, the second opens their page (or the post). */
+  const tap = (e: MouseEvent<HTMLElement>, key: string, what: { bubble: ChartBubble } | { callout: ChartCallout }) => {
+    if (!byTouch.current || armed.current === key) return;
+    e.preventDefault();
+    armed.current = key;
+    show(what, e.currentTarget);
+  };
+  const latest = candles[candles.length - 1]?.close;
 
   const control = "grid size-8 place-items-center rounded-lg border border-line bg-raise/90 text-muted backdrop-blur transition-colors hover:border-edge hover:text-fg";
   const empty = ready && candles.length === 0;
-  const tipEth = tip ? tip.bubble.eth : 0;
+  const tipEth = tip?.bubble ? tip.bubble.eth : 0;
 
   return (
     <div
@@ -373,26 +411,49 @@ export function CandleChart({
             aria-label={`${KIND_LABEL[b.kind] ?? "Trader"} ${b.buy ? "bought" : "sold"} ${ethText(b.eth)} ETH`}
             className="chart-bubble"
             style={{ display: "none", zIndex: KIND_Z[b.kind], background: b.kind === "dev" ? undefined : walletGradient(b.wallet) }}
-            onPointerEnter={(e) => show(b, e.currentTarget)}
+            onPointerEnter={(e) => show({ bubble: b }, e.currentTarget)}
             onPointerLeave={(e) => e.pointerType === "mouse" && setTip(null)}
             onPointerDown={(e) => (byTouch.current = e.pointerType !== "mouse")}
-            onClick={(e) => {
-              // With a finger there is no hover: the first tap says whose trade it is, the second opens their page.
-              if (!byTouch.current || armed.current === b.key) return;
-              e.preventDefault();
-              armed.current = b.key;
-              show(b, e.currentTarget);
-            }}
-            onFocus={(e) => show(b, e.currentTarget)}
+            onClick={(e) => tap(e, b.key, { bubble: b })}
+            onFocus={(e) => show({ bubble: b }, e.currentTarget)}
             onBlur={() => setTip(null)}
           >
             {b.kind === "dev" ? "D" : null}
             {b.kind === "following" ? <span className="chart-bubble-star">★</span> : null}
           </Link>
         ))}
+        {callouts.map((c) => (
+          <a
+            key={c.key}
+            href={c.post.url}
+            target="_blank"
+            rel="noopener noreferrer"
+            ref={(el: HTMLAnchorElement | null) => {
+              if (el) nodes.current.set(c.key, el);
+              else nodes.current.delete(c.key);
+            }}
+            data-kind="x"
+            aria-label={`@${c.post.handle} shared ${symbol} on X`}
+            className="chart-bubble chart-callout"
+            style={{ display: "none", zIndex: CALLOUT_Z }}
+            onPointerEnter={(e) => show({ callout: c }, e.currentTarget)}
+            onPointerLeave={(e) => e.pointerType === "mouse" && setTip(null)}
+            onPointerDown={(e) => (byTouch.current = e.pointerType !== "mouse")}
+            onClick={(e) => tap(e, c.key, { callout: c })}
+            onFocus={(e) => show({ callout: c }, e.currentTarget)}
+            onBlur={() => setTip(null)}
+          >
+            <Face post={c.post} />
+            <span className="chart-callout-x" aria-hidden>
+              <IconX size={7} />
+            </span>
+          </a>
+        ))}
       </div>
 
-      {tip ? (
+      {tip?.callout ? (
+        <CalloutTip callout={tip.callout} latest={latest} format={format} now={now} style={{ left: tip.x, top: tip.y, transform: `translate(-50%, ${tip.below ? "0" : "-100%"})` }} />
+      ) : tip?.bubble ? (
         <div
           role="tooltip"
           className="glass pointer-events-none absolute z-20 w-[232px] rounded-xl px-3 py-2.5 text-[13px] shadow-pop"
@@ -403,7 +464,7 @@ export function CandleChart({
             <span className="num min-w-0 flex-1 truncate font-semibold">
               {tip.bubble.name ? tip.bubble.name.replace(/\.up\.id$/, "") : `${tip.bubble.wallet.slice(0, 6)}…${tip.bubble.wallet.slice(-4)}`}
             </span>
-            {KIND_LABEL[tip.bubble.kind] ? <span className="chip h-5 px-1.5 text-[11px] text-gold">{KIND_LABEL[tip.bubble.kind]}</span> : null}
+            <span className="chip h-5 px-1.5 text-[11px] text-gold">{KIND_LABEL[tip.bubble.kind]}</span>
           </div>
           <p className="num mt-1.5 leading-snug text-muted">
             <span className={`font-semibold ${tip.bubble.buy ? "text-ok" : "text-down"}`}>{tip.bubble.buy ? "Bought" : "Sold"}</span> {compactCount(tip.bubble.tokens)} {symbol} for{" "}
@@ -446,6 +507,65 @@ export function CandleChart({
           </button>
         </div>
       ) : null}
+    </div>
+  );
+}
+
+/** The poster's picture, or the first letter of their handle when X gave none. */
+function Face({ post, size }: { post: XPost; size?: number }) {
+  const [broken, setBroken] = useState(false);
+  const box = size ? { width: size, height: size } : undefined;
+  return post.avatar && !broken ? (
+    <img src={post.avatar} alt="" className="chart-callout-face" style={box} referrerPolicy="no-referrer" decoding="async" onError={() => setBroken(true)} />
+  ) : (
+    <span className="chart-callout-face chart-callout-letter" style={{ ...box, background: walletGradient(post.id) }}>
+      {post.handle.slice(0, 1).toUpperCase()}
+    </span>
+  );
+}
+
+/** A callout's card: who posted, what they said, and how the coin has moved since. */
+function CalloutTip({
+  callout,
+  latest,
+  format,
+  now,
+  style,
+}: {
+  callout: ChartCallout;
+  latest?: number;
+  format: (v: number) => string;
+  now: number;
+  style: CSSProperties;
+}) {
+  const { post, value } = callout;
+  const since = latest !== undefined && value > 0 ? (latest / value - 1) * 100 : undefined;
+  return (
+    <div role="tooltip" className="glass pointer-events-none absolute z-20 w-[288px] rounded-xl px-3.5 py-3 text-[13px] shadow-pop" style={style}>
+      <div className="flex items-center gap-2.5">
+        <Face post={post} size={34} />
+        <div className="min-w-0 flex-1">
+          <p className="flex items-center gap-1.5">
+            <span className="truncate font-semibold">{post.name}</span>
+            <span className="num ml-auto shrink-0 text-xs text-faint">{ago(now - post.time)} ago</span>
+          </p>
+          <p className="num truncate text-xs text-muted">
+            @{post.handle} · {compactCount(post.followers)} followers
+          </p>
+        </div>
+      </div>
+      {post.reply ? <p className="mt-2 text-xs text-muted">↩ Replying{post.reply.to ? ` to @${post.reply.to}` : ""}</p> : null}
+      {post.text ? <p className="mt-1.5 line-clamp-4 leading-snug break-words whitespace-pre-line text-fg">{post.text}</p> : null}
+      <p className="num mt-2 flex items-center gap-1.5 border-t border-line pt-2 text-xs text-muted">
+        <IconX size={11} className="shrink-0" />
+        <span>Posted at {format(value)}</span>
+        {since !== undefined ? (
+          <span className={`ml-auto font-semibold ${Math.abs(since) < 0.05 ? "text-muted" : since > 0 ? "text-ok" : "text-down"}`}>
+            {since > 0 ? "+" : ""}
+            {Math.abs(since) >= 1000 ? Math.round(since).toLocaleString("en-US") : since.toFixed(1)}% since
+          </span>
+        ) : null}
+      </p>
     </div>
   );
 }

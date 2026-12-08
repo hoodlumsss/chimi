@@ -104,23 +104,23 @@ export function pickInterval(firstTrade: number | undefined, now: number, comfor
   return "1D";
 }
 
-export type BubbleKind = "you" | "dev" | "following" | "other";
-export type BubbleMode = "all" | "following" | "off";
+export type BubbleKind = "you" | "dev" | "following";
+/** What the chart marks: callouts on X (with your and the creator's trades), the wallets you follow, or nothing. */
+export type BubbleMode = "callouts" | "following" | "off";
 
 /** A trade to mark on the chart. */
 export type Mark = { key: string; time: number; wallet: string; buy: boolean; eth: number };
 export type Bubble = Mark & { kind: BubbleKind };
 
-/** How many traders a chart shows at once. Past this the smallest trades by strangers are left out. */
+/** How many trades a chart marks at once. Past this the smallest are left out. */
 export const MAX_BUBBLES = 140;
 
-const RANK: Record<BubbleKind, number> = { you: 0, dev: 1, following: 2, other: 3 };
+const RANK: Record<BubbleKind, number> = { you: 0, dev: 1, following: 2 };
 
 /**
- * Which trades get a bubble, in time order.
- *
- * Your own trades, the creator's and those of wallets you follow are always marked. With "all", other wallets are
- * marked too, biggest trades first, until the chart holds `max`. "following" leaves strangers out; "off" marks nothing.
+ * Which trades get a bubble, in time order: yours and the creator's, and with "following" those of the wallets you
+ * follow. Strangers' trades never do; on "callouts" the chart marks who shared the coin on X instead (calloutsOf in
+ * x-rules.ts). "off" marks nothing.
  */
 export function pickBubbles(
   marks: Mark[],
@@ -131,12 +131,33 @@ export function pickBubbles(
   if (mode === "off") return [];
   const me = who.me?.toLowerCase();
   const creator = who.creator?.toLowerCase();
-  const following = new Set([...(who.following ?? [])].map((w) => w.toLowerCase()));
-  const kindOf = (wallet: string): BubbleKind => (wallet === me ? "you" : wallet === creator ? "dev" : following.has(wallet) ? "following" : "other");
-  const all = marks.map((m) => ({ ...m, wallet: m.wallet.toLowerCase() })).map((m) => ({ ...m, kind: kindOf(m.wallet) }));
-  const wanted = mode === "all" ? all : all.filter((b) => b.kind !== "other");
+  const following = new Set(mode === "following" ? [...(who.following ?? [])].map((w) => w.toLowerCase()) : []);
+  const kindOf = (wallet: string): BubbleKind | undefined => (wallet === me ? "you" : wallet === creator ? "dev" : following.has(wallet) ? "following" : undefined);
+  const wanted: Bubble[] = [];
+  for (const m of marks) {
+    const wallet = m.wallet.toLowerCase();
+    const kind = kindOf(wallet);
+    if (kind) wanted.push({ ...m, wallet, kind });
+  }
   const kept = wanted.length > max ? [...wanted].sort((a, b) => RANK[a.kind] - RANK[b.kind] || b.eth - a.eth || b.time - a.time).slice(0, max) : wanted;
   return kept.sort((a, b) => a.time - b.time);
+}
+
+/**
+ * The coin's value at `time`, from trades in time order: where the last trade at or before it left the coin. Before
+ * the first trade, where that trade started from (or, not known, where it ended).
+ */
+export function valueAt(ticks: readonly Tick[], time: number): number | undefined {
+  if (ticks.length === 0) return undefined;
+  let lo = 0;
+  let hi = ticks.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (ticks[mid]!.time <= time) lo = mid + 1;
+    else hi = mid;
+  }
+  if (lo === 0) return ticks[0]!.before ?? ticks[0]!.after;
+  return ticks[lo - 1]!.after;
 }
 
 /**

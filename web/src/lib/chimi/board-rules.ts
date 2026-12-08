@@ -15,7 +15,7 @@ export type BoardSortKey = "activity" | "cap" | "chg" | "vol" | "newest" | "burn
 export type BoardSort = { key: BoardSortKey; dir: "desc" | "asc" };
 export type BoardView = "list" | "grid";
 
-export const DEFAULT_SORT: BoardSort = { key: "activity", dir: "desc" };
+export const DEFAULT_SORT: BoardSort = { key: "cap", dir: "desc" };
 
 export const FILTERS: readonly (readonly [BoardFilter, string])[] = [
   ["all", "All"],
@@ -26,8 +26,8 @@ export const FILTERS: readonly (readonly [BoardFilter, string])[] = [
 ];
 
 export const SORTS: readonly (readonly [BoardSortKey, string])[] = [
-  ["activity", "Last trade"],
   ["cap", "Market cap"],
+  ["activity", "Last trade"],
   ["vol", "Volume 24h"],
   ["chg", "Change 24h"],
   ["newest", "Newest"],
@@ -111,10 +111,14 @@ function keyOf(row: BoardFacts, key: BoardSortKey): number | undefined {
   }
 }
 
-/** The board in the sort's order. Ties go to the bigger coin, then to the factory's order. */
-export function sortBoard<T extends BoardFacts>(rows: readonly T[], sort: BoardSort): T[] {
+/**
+ * The board in the sort's order. Ties go to the bigger coin, then to the factory's order. `pin` (a lowercase token, the
+ * platform's own coin) stays on top whichever way the board is sorted, as long as the filter and search keep it.
+ */
+export function sortBoard<T extends BoardFacts>(rows: readonly T[], sort: BoardSort, pin?: string): T[] {
   const sign = sort.dir === "desc" ? -1 : 1;
   return [...rows].sort((a, b) => {
+    if (pin && (a.token === pin) !== (b.token === pin)) return a.token === pin ? -1 : 1;
     const x = keyOf(a, sort.key);
     const y = keyOf(b, sort.key);
     if (x !== undefined && y !== undefined && x !== y) return sign * (x - y);

@@ -45,11 +45,29 @@ test("search matches name, ticker (with or without $) and the start of an addres
   assert.equal(matchesQuery(a, "zzz"), false);
 });
 
-test("the default order is the latest trade, then the launch for coins without one", () => {
+test("the default order is market cap, biggest first", () => {
   assert.deepEqual(
     sortBoard([a, b, c], DEFAULT_SORT).map((r) => r.symbol),
+    ["BRV", "ALP", "CHA"],
+  );
+});
+
+test("the last trade sort puts the latest first, then the launch for coins without one", () => {
+  assert.deepEqual(
+    sortBoard([a, b, c], { key: "activity", dir: "desc" }).map((r) => r.symbol),
     ["CHA", "ALP", "BRV"],
   );
+});
+
+test("the pinned coin stays on top whichever way the board is sorted", () => {
+  const sym = (rows: BoardFacts[]) => rows.map((r) => r.symbol);
+  // Charlie is the smallest coin, yet it leads every order; the rest keep theirs.
+  assert.deepEqual(sym(sortBoard([a, b, c], DEFAULT_SORT, "0xcc")), ["CHA", "BRV", "ALP"]);
+  assert.deepEqual(sym(sortBoard([a, b, c], { key: "cap", dir: "asc" }, "0xcc")), ["CHA", "ALP", "BRV"]);
+  assert.deepEqual(sym(sortBoard([b, a, c], { key: "chg", dir: "desc" }, "0xcc")), ["CHA", "ALP", "BRV"]);
+  // Filtered or searched out, it isn't brought back; with no pin the sort is unchanged.
+  assert.deepEqual(sym(sortBoard([a, b], DEFAULT_SORT, "0xcc")), ["BRV", "ALP"]);
+  assert.deepEqual(sym(sortBoard([a, b, c], DEFAULT_SORT, undefined)), ["BRV", "ALP", "CHA"]);
 });
 
 test("sorts run both ways and unknown values go last either way", () => {

@@ -8,8 +8,9 @@
  * no searches.
  *
  * Each look runs a few searches: posts from the coins' own X accounts (what the creator typed on the coin page), and
- * posts linking to a coin's page on Chimi or naming its contract address. twitterapi.io charges 15 credits ($0.00015)
- * a search even when it finds nothing, and 15 a post found.
+ * posts linking to a coin's page on Chimi or naming its contract address, replies included (callouts, marked on the
+ * coin's chart). Ten addresses fit in one search. twitterapi.io charges 15 credits ($0.00015) a search even when it
+ * finds nothing, and 15 a post found.
  *
  * Env: TWITTERAPI_IO_KEY (without it the feed simply has no X posts), TWITTERAPI_IO_BASE (a stand-in server for
  * tests), CHIMI_ADMIN_TOKEN (the operator can take a post or an account down: POST { admin: "hide", id } or
@@ -38,13 +39,16 @@ const FIRST_LOOK_S = 2 * 24 * 60 * 60;
 const OVERLAP_S = 120;
 /** Pages of 20 posts read per search, at most. */
 const MAX_PAGES = 3;
-/** The newest coins whose contract address is searched for. Links to Chimi are searched for every coin in one go. */
-const ADDRESS_COINS = 50;
+/**
+ * The newest coins whose contract address is searched for: every coin, until there are more than this. Links to Chimi
+ * are searched for every coin in one go.
+ */
+const ADDRESS_COINS = 300;
 /** A look stops starting searches after this long. */
 const LOOK_BUDGET_MS = 40_000;
-/** How many posts an answer carries: for the feed, and for one coin. */
+/** How many posts an answer carries: for the feed, and for one coin (its callouts go on its chart). */
 const FEED_POSTS = 80;
-const COIN_POSTS = 30;
+const COIN_POSTS = 300;
 
 /**
  * Vercel's CDN keeps an answer a minute and may hand it out up to ten minutes stale while it asks again. Browsers
@@ -194,7 +198,8 @@ export async function getX(request: Request) {
   } catch (err) {
     console.warn("[x] read failed:", err instanceof Error ? err.message : err);
   }
-  const posts = (doc?.posts ?? []).filter((p) => !token || p.token === token).slice(0, token ? COIN_POSTS : FEED_POSTS);
+  // The feed leaves replies out; a coin's page has them all, as the replies that share its address are callouts.
+  const posts = (doc?.posts ?? []).filter((p) => (token ? p.token === token : !p.reply)).slice(0, token ? COIN_POSTS : FEED_POSTS);
   return json({ enabled: Boolean(key), posts }, 200, CACHE);
 }
 

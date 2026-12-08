@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { buildFeed, forYou, fromFollowed } from "../src/lib/chimi/feed-rules.ts";
 import {
   X_QUERY_MAX,
+  calloutsOf,
   coinInLink,
   coinIndex,
   hiddenEntry,
@@ -81,11 +82,11 @@ test("searches are split to fit X's length limit and every term is asked once", 
   assert.deepEqual(orQueries(["x".repeat(600)], "tail"), []);
 });
 
-test("one look asks for the coins' accounts, and for links to Chimi and contract addresses", () => {
+test("one look asks for the coins' accounts, and for links to Chimi and contract addresses, replies included", () => {
   const queries = xSearches({ handles: ["DalnimCoin", "dalnimcoin", "bad handle"], tokens: [COIN, COIN.toUpperCase().replace("0X", "0x"), "nope"], since: NOW - 3600.7 });
   assert.equal(queries.length, 2);
   assert.equal(queries[0], `(from:dalnimcoin) -filter:replies -filter:retweets since_time:${NOW - 3601}`);
-  assert.equal(queries[1], `(url:chimi.club OR url:chimi-sage.vercel.app OR "${COIN}") -filter:replies -filter:retweets since_time:${NOW - 3601}`);
+  assert.equal(queries[1], `(url:chimi.club OR url:chimi-sage.vercel.app OR "${COIN}") -filter:retweets since_time:${NOW - 3601}`);
   // No coin has an account: only the second search.
   assert.equal(xSearches({ handles: [], tokens: [], since: NOW }).length, 1);
 });
@@ -95,7 +96,7 @@ test("an account just linked to a coin is searched back further, on its own", ()
   assert.deepEqual(queries, [
     `(from:old_one) -filter:replies -filter:retweets since_time:${NOW - 300}`,
     `(from:newone) -filter:replies -filter:retweets since_time:${NOW - 172_800}`,
-    `(url:chimi.club OR url:chimi-sage.vercel.app) -filter:replies -filter:retweets since_time:${NOW - 300}`,
+    `(url:chimi.club OR url:chimi-sage.vercel.app) -filter:retweets since_time:${NOW - 300}`,
   ]);
   // A "new" window later than the usual one never narrows the search.
   assert.equal(xSearches({ handles: [], newHandles: ["a"], newSince: NOW, tokens: [], since: NOW - 300 })[0], `(from:a) -filter:replies -filter:retweets since_time:${NOW - 300}`);
@@ -122,6 +123,7 @@ test("a post from the coin's own account belongs to the coin, whatever it says",
   const p = posts[0]!;
   assert.equal(p.token, COIN);
   assert.equal(p.via, "account");
+  assert.equal(p.callout, undefined);
   assert.equal(p.url, "https://x.com/dalnimcoin/status/1900000000000000001");
   assert.equal(p.time, NOW - 600);
   assert.equal(p.avatar, "https://pbs.twimg.com/profile_images/1/a_bigger.jpg");
@@ -141,6 +143,11 @@ test("a stranger's post belongs to every coin it links to or names", () => {
       [OTHER, "address"],
     ],
   );
+  // Both share the coin, so both are callouts.
+  assert.deepEqual(
+    posts.map((p) => p.callout),
+    [true, true],
+  );
   assert.equal(posts[0]!.text, `aping chimi.club/coin/0xc01c… and ${OTHER.toUpperCase().replace("0X", "0x")} and ${UNKNOWN}`);
   assert.deepEqual(posts[0]!.links, [{ text: "chimi.club/coin/0xc01c…", href: `https://www.chimi.club/coin/${COIN}` }]);
 });
@@ -150,7 +157,6 @@ test("posts not fit to show are left out", () => {
   assert.equal(readTweet(tweet(about), index).length, 1);
   assert.equal(readTweet(tweet({ ...about, isRetweet: true }), index).length, 0);
   assert.equal(readTweet(tweet({ ...about, retweeted_tweet: { id: "1" } }), index).length, 0);
-  assert.equal(readTweet(tweet({ ...about, isReply: true }), index).length, 0);
   assert.equal(readTweet(tweet({ ...about, possiblySensitive: true }), index).length, 0);
   assert.equal(readTweet(tweet(about, { followers: 9 }), index).length, 0);
   assert.equal(readTweet(tweet(about, { protected: true }), index).length, 0);
@@ -160,6 +166,17 @@ test("posts not fit to show are left out", () => {
   assert.equal(readTweet(tweet({ text: "about nothing here" }), index).length, 0);
   // The coin's own account may reply: its replies aren't searched for, but a stray one isn't dropped either.
   assert.equal(readTweet(tweet({ isReply: true }, { userName: "DalnimCoin" }), index).length, 1);
+});
+
+test("a reply that shares a coin is a callout, and says whom it answers", () => {
+  const [p] = readTweet(tweet({ text: `this one ${COIN}`, isReply: true, inReplyToUsername: "ElysiumDaily" }), index);
+  assert.equal(p?.callout, true);
+  assert.deepEqual(p?.reply, { to: "ElysiumDaily" });
+  // X didn't say whom: still a reply.
+  assert.deepEqual(readTweet(tweet({ text: COIN, isReply: true }), index)[0]?.reply, {});
+  // The coin's own account sharing its own address is a callout too; a post of its that doesn't, isn't.
+  assert.equal(readTweet(tweet({ text: `CA ${COIN}` }, { userName: "dalnimcoin" }), index)[0]?.callout, true);
+  assert.equal(readTweet(tweet({ text: "gm" }, { userName: "dalnimcoin" }), index)[0]?.callout, undefined);
 });
 
 test("the words drop the media link, write out short links, and undo X's escapes", () => {
@@ -220,12 +237,38 @@ test("a look keeps what it had, takes new counts, and lets old and taken-down po
       ["1", 9],
     ],
   );
-  assert.equal(mergePosts(Array.from({ length: 10 }, (_, i) => post({ id: String(i), time: NOW - i })), [], NOW, [], 86_400, 3).length, 3);
+  assert.equal(mergePosts(Array.from({ length: 10 }, (_, i) => post({ id: String(i), time: NOW - i })), [], NOW, [], { s: 86_400, max: 3 }).length, 3);
+});
+
+test("callouts are kept far longer, and counted apart from the rest", () => {
+  const month = 30 * 86_400;
+  const kept = [post({ id: "old-call", time: NOW - month, callout: true }), post({ id: "old-post", time: NOW - month })];
+  assert.deepEqual(
+    mergePosts(kept, [], NOW).map((p) => p.id),
+    ["old-call"],
+  );
+  // A flood of other posts doesn't push the callouts out.
+  const flood = Array.from({ length: 5 }, (_, i) => post({ id: `p${i}`, time: NOW - i }));
+  const calls = Array.from({ length: 3 }, (_, i) => post({ id: `c${i}`, time: NOW - 100 - i, callout: true }));
+  const merged = mergePosts(flood, calls, NOW, [], { s: 86_400, max: 2 }, { s: month, max: 2 });
+  assert.deepEqual(
+    merged.map((p) => p.id),
+    ["p0", "p1", "c0", "c1"],
+  );
+});
+
+test("a coin's callouts, each once, oldest first", () => {
+  const posts = [post({ id: "2", time: NOW - 10, callout: true }), post({ id: "1", time: NOW - 20, callout: true }), post({ id: "2", time: NOW - 10, callout: true }), post({ id: "3" }), post({ id: "4", token: OTHER, callout: true })];
+  assert.deepEqual(
+    calloutsOf(posts, COIN.toUpperCase().replace("0X", "0x")).map((p) => p.id),
+    ["1", "2"],
+  );
 });
 
 test("the feed shows a few posts per coin at most", () => {
-  const posts = [...Array.from({ length: 5 }, (_, i) => post({ id: `c${i}`, time: NOW - i })), post({ id: "o1", token: OTHER })];
+  const posts = [...Array.from({ length: 5 }, (_, i) => post({ id: `c${i}`, time: NOW - i })), post({ id: "o1", token: OTHER }), post({ id: "r1", token: OTHER, reply: { to: "a" } })];
   const shown = xForFeed(posts, 3);
+  // Replies stay on their coin's page and chart.
   assert.deepEqual(
     shown.map((p) => p.id),
     ["c0", "c1", "c2", "o1"],

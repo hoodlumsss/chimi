@@ -107,6 +107,19 @@ export function XPostCard({ post, now, symbol, fresh, children }: { post: XPost;
             <IconX size={14} />
           </a>
         </p>
+        {post.reply ? (
+          <p className="text-xs text-faint">
+            Replying
+            {post.reply.to ? (
+              <>
+                {" to "}
+                <a href={`https://x.com/${post.reply.to}`} {...out} className="text-muted hover:text-gold">
+                  @{post.reply.to}
+                </a>
+              </>
+            ) : null}
+          </p>
+        ) : null}
         {post.text ? (
           <p className="post-text">
             <Words post={post} />

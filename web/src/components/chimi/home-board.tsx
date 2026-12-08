@@ -145,7 +145,7 @@ export function PairsBoard({ coins, stats, images, byPool, burned, links, offici
       }),
     [coins, stats, images, byPool, launched, burned, now],
   );
-  const listed = useMemo(() => sortBoard(rows.filter((r) => inFilter(r, filter, { now, live, locked }) && matchesQuery(r, query)), sort), [rows, filter, query, sort, now, live, locked]);
+  const listed = useMemo(() => sortBoard(rows.filter((r) => inFilter(r, filter, { now, live, locked }) && matchesQuery(r, query)), sort, official), [rows, filter, query, sort, now, live, locked, official]);
   const page = listed.slice(0, shown);
   // A row whose coin just traded lights up green or red; rows that change places glide there.
   const hits = useHits(

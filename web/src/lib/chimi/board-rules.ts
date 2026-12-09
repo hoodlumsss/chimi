@@ -130,6 +130,27 @@ export function sortBoard<T extends BoardFacts>(rows: readonly T[], sort: BoardS
   });
 }
 
+/** Coins on one page of the board: ten rows of the list; the grid's page fills rows of 2, 3, 5 or 6 cards. */
+export const PAGE_SIZE: Record<BoardView, number> = { list: 10, grid: 30 };
+
+/** How many pages `count` coins take, `size` to a page: at least one. */
+export function pageCount(count: number, size: number): number {
+  return Math.max(1, Math.ceil(count / size));
+}
+
+/**
+ * The page buttons under the board, for page `at` of `pages`: the first and last page, the page you're on and one each
+ * side, with "gap" where pages are left out. Past seven pages there are always seven slots, so the buttons don't jump
+ * about as you page through, and a gap always stands for two pages or more.
+ */
+export function pageSlots(at: number, pages: number): (number | "gap")[] {
+  const run = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
+  if (pages <= 7) return run(1, pages);
+  if (at <= 4) return [...run(1, 5), "gap", pages];
+  if (at >= pages - 3) return [1, "gap", ...run(pages - 4, pages)];
+  return [1, "gap", at - 1, at, at + 1, "gap", pages];
+}
+
 /** The four lists over the board, three coins each at most. */
 export function highlights<T extends BoardFacts>(rows: readonly T[], top = 3) {
   const by = (keep: (r: T) => boolean, value: (r: T) => number) =>

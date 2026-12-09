@@ -1,7 +1,7 @@
 // npm test
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { DEFAULT_SORT, NEW_WINDOW_S, highlights, hourTrades, inFilter, matchesQuery, sortBoard, type BoardFacts } from "../src/lib/chimi/board-rules.ts";
+import { DEFAULT_SORT, NEW_WINDOW_S, PAGE_SIZE, highlights, hourTrades, inFilter, matchesQuery, pageCount, pageSlots, sortBoard, type BoardFacts } from "../src/lib/chimi/board-rules.ts";
 
 const NOW = 1_800_000_000;
 const coin = (over: Partial<BoardFacts> & { token: string }): BoardFacts => ({
@@ -94,4 +94,36 @@ test("the four short lists", () => {
   assert.deepEqual(top.hot.map((r) => r.symbol), ["ALP", "CHA"]);
   assert.equal(highlights([a, b, c], 1).biggest.length, 1);
   assert.deepEqual(highlights([]), { biggest: [], volume: [], gainers: [], hot: [] });
+});
+
+test("the list shows ten coins a page", () => {
+  assert.equal(PAGE_SIZE.list, 10);
+  assert.equal(pageCount(0, 10), 1);
+  assert.equal(pageCount(10, 10), 1);
+  assert.equal(pageCount(11, 10), 2);
+  assert.equal(pageCount(47, 10), 5);
+});
+
+test("page buttons: every page up to seven, then the ends, where you are and gaps", () => {
+  assert.deepEqual(pageSlots(1, 1), [1]);
+  assert.deepEqual(pageSlots(3, 7), [1, 2, 3, 4, 5, 6, 7]);
+  assert.deepEqual(pageSlots(1, 12), [1, 2, 3, 4, 5, "gap", 12]);
+  assert.deepEqual(pageSlots(4, 12), [1, 2, 3, 4, 5, "gap", 12]);
+  assert.deepEqual(pageSlots(5, 12), [1, "gap", 4, 5, 6, "gap", 12]);
+  assert.deepEqual(pageSlots(9, 12), [1, "gap", 8, 9, 10, 11, 12]);
+  assert.deepEqual(pageSlots(12, 12), [1, "gap", 8, 9, 10, 11, 12]);
+  // Always seven slots past seven pages, and a gap never hides a single page.
+  for (let pages = 8; pages <= 30; pages++) {
+    for (let at = 1; at <= pages; at++) {
+      const slots = pageSlots(at, pages);
+      assert.equal(slots.length, 7);
+      assert.ok(slots.includes(at));
+      const shown = slots.filter((s): s is number => s !== "gap");
+      slots.forEach((s, i) => {
+        if (s === "gap") assert.ok((slots[i + 1] as number) - (slots[i - 1] as number) > 2);
+      });
+      assert.equal(shown[0], 1);
+      assert.equal(shown[shown.length - 1], pages);
+    }
+  }
 });

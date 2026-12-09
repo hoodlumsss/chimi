@@ -3,10 +3,13 @@ import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNod
 import {
   DEFAULT_SORT,
   FILTERS,
+  PAGE_SIZE,
   SORTS,
   hourTrades,
   inFilter,
   matchesQuery,
+  pageCount,
+  pageSlots,
   sortBoard,
   type BoardFacts,
   type BoardFilter,
@@ -25,8 +28,8 @@ import { useLiveTokens } from "@/lib/chimi/streams";
 import { xHandleOf } from "@/lib/chimi/x-rules";
 import { DevLockedTag } from "@/components/chimi/creator-lock";
 import { QuickAmount, QuickBuy } from "@/components/chimi/feed-rows";
-import { IconCheck, IconClose, IconGlobe, IconGrid, IconList, IconPlus, IconSearch, IconSliders, IconTelegram, IconX } from "@/components/chimi/icons";
-import { LiveNumber, useFlip, useHits } from "@/components/chimi/motion";
+import { IconCheck, IconChevronLeft, IconChevronRight, IconClose, IconGlobe, IconGrid, IconList, IconPlus, IconSearch, IconSliders, IconTelegram, IconX } from "@/components/chimi/icons";
+import { LiveNumber, reducedMotion, useFlip, useHits } from "@/components/chimi/motion";
 import { LivePill } from "@/components/chimi/stream";
 import { TokenArt, TokenLogo } from "@/components/chimi/token-logo";
 import { Trending } from "@/components/chimi/trending";
@@ -38,6 +41,10 @@ import { Change, Seg, Sparkline } from "@/components/chimi/ui";
  * default) or as a grid of coin cards. Each list row is one press from a buy; a card carries the same buy button on
  * its picture.
  *
+ * The board comes in pages: ten coins to a page of the list (board-rules.ts PAGE_SIZE), with page buttons under it.
+ * Where the board was left (filter, order, search, page) is kept for the visit, so coming back from a coin opened on
+ * page 3 lands on page 3, where the page's scroll is put back.
+ *
  * The list is a container: its columns come in as the board itself widens (.pairs-card in styles.css). On a phone
  * a row keeps the look it had before the grid came in: a round logo, the name over the ticker, market cap, the day's
  * line and the buy button.
@@ -45,14 +52,19 @@ import { Change, Seg, Sparkline } from "@/components/chimi/ui";
 
 const DAY = 24 * 60 * 60;
 
-/** Rows or cards shown before "Show more": a list page, and a grid page that fills rows of 2, 3, 5 or 6. */
-const PAGE: Record<BoardView, number> = { list: 25, grid: 30 };
-
 const VIEW_KEY = "chimi.board.view";
 
 const EMPTY: CoinStats = { priceEth: 0, capEth: 0, spark: [] };
 
 type Row = BoardFacts & { coin: Coin; stats: CoinStats; image?: string };
+
+type Place = { filter: BoardFilter; sort: BoardSort; query: string; page: number };
+
+/**
+ * Where the board was left, for this visit only (in memory, not stored). Only ever set in the browser, so the first
+ * page the server draws and the first paint still agree.
+ */
+let place: Place | undefined;
 
 /** A coin's links, as its creator typed them on the coin page. */
 export type CoinLinks = { twitter?: string; telegram?: string; website?: string };
@@ -108,11 +120,15 @@ function useBoardView(): [BoardView, (view: BoardView) => void] {
 }
 
 export function PairsBoard({ coins, stats, images, byPool, burned, links, official, locked, ethUsd, launched, known, now, waiting, tradesReady }: PairsBoardProps) {
-  const [filter, setFilter] = useState<BoardFilter>("all");
-  const [sort, setSort] = useState<BoardSort>(DEFAULT_SORT);
-  const [query, setQuery] = useState("");
+  const [filter, setFilter] = useState<BoardFilter>(() => place?.filter ?? "all");
+  const [sort, setSort] = useState<BoardSort>(() => place?.sort ?? DEFAULT_SORT);
+  const [query, setQuery] = useState(() => place?.query ?? "");
   const [view, setView] = useBoardView();
-  const [shown, setShown] = useState(PAGE.list);
+  const [page, setPage] = useState(() => place?.page ?? 1);
+  useEffect(() => {
+    place = { filter, sort, query, page };
+  }, [filter, sort, query, page]);
+  const top = useRef<HTMLDivElement>(null);
   const live = useLiveTokens();
   // Coming back from a coin opened here: the link it was opened from takes its picture back (coin-morph.ts).
   const backKey = useWayBackKey();
@@ -146,7 +162,11 @@ export function PairsBoard({ coins, stats, images, byPool, burned, links, offici
     [coins, stats, images, byPool, launched, burned, now],
   );
   const listed = useMemo(() => sortBoard(rows.filter((r) => inFilter(r, filter, { now, live, locked }) && matchesQuery(r, query)), sort, official), [rows, filter, query, sort, now, live, locked, official]);
-  const page = listed.slice(0, shown);
+  const size = PAGE_SIZE[view];
+  const pages = pageCount(listed.length, size);
+  // Fewer coins than the page needs (a coin left the filter): the last page there is.
+  const at = Math.min(page, pages);
+  const shown = useMemo(() => listed.slice((at - 1) * size, at * size), [listed, at, size]);
   // A row whose coin just traded lights up green or red; rows that change places glide there.
   const hits = useHits(
     useMemo(() => rows.map((r) => ({ id: r.token, stamp: r.last ? `${r.last.time}:${r.last.eth}:${r.last.buy}` : undefined, tone: r.last?.buy ? "buy" : "sell" })), [rows]),
@@ -154,10 +174,10 @@ export function PairsBoard({ coins, stats, images, byPool, burned, links, offici
   );
   const listBox = useRef<HTMLUListElement>(null);
   const gridBox = useRef<HTMLUListElement>(null);
-  const order = page.map((r) => r.token).join(",");
+  const order = shown.map((r) => r.token).join(",");
   useFlip(listBox, view === "list" ? order : "");
   useFlip(gridBox, view === "grid" ? order : "");
-  const creators = useMemo(() => [...new Set(page.map((r) => r.coin.creator.toLowerCase()))], [page]);
+  const creators = useMemo(() => [...new Set(shown.map((r) => r.coin.creator.toLowerCase()))], [shown]);
   const profiles = useProfiles(creators, known);
   const byOf = (row: Row) => {
     const creator = row.coin.creator.toLowerCase();
@@ -165,8 +185,15 @@ export function PairsBoard({ coins, stats, images, byPool, burned, links, offici
   };
   const usd = (eth: number | undefined) => (eth === undefined ? "—" : ethUsd ? compactUsd(eth * ethUsd) : `${ethText(eth)} ETH`);
 
-  // A new filter, search, order or layout starts again from the top of the list.
-  const fresh = (next: BoardView = view) => setShown(PAGE[next]);
+  // A new filter, search, order or layout starts again on the first page.
+  const fresh = () => setPage(1);
+  // Another page: from its top. When the board's top has gone up off the screen (the buttons are under the list), it
+  // comes back into view.
+  const turn = (next: number) => {
+    setPage(Math.max(1, Math.min(pages, next)));
+    const el = top.current;
+    if (el && el.getBoundingClientRect().top < 0) el.scrollIntoView({ block: "start", behavior: reducedMotion() ? "auto" : "smooth" });
+  };
   const pickFilter = (next: BoardFilter) => {
     setFilter(next);
     fresh();
@@ -182,7 +209,7 @@ export function PairsBoard({ coins, stats, images, byPool, burned, links, offici
   };
   const pickView = (next: BoardView) => {
     setView(next);
-    fresh(next);
+    fresh();
   };
   const showAll = () => {
     setFilter("all");
@@ -193,7 +220,7 @@ export function PairsBoard({ coins, stats, images, byPool, burned, links, offici
   // On a phone: filter, order and layout on one line, then search and the quick-buy amount. Wider, the two groups open
   // into one line (styles.css .board-tools).
   const tools = (
-    <div className="board-tools">
+    <div ref={top} className="board-tools">
       <div className="board-filter-tabs min-w-0">
         <Seg label="Show" value={filter} onChange={pickFilter} options={FILTERS} />
       </div>
@@ -236,7 +263,13 @@ export function PairsBoard({ coins, stats, images, byPool, burned, links, offici
             spellCheck={false}
           />
           {query ? (
-            <button type="button" onClick={() => setQuery("")} aria-label="Clear search" className="grid size-6 shrink-0 place-items-center rounded-full text-muted hover:bg-raise2 hover:text-fg">
+            <button
+              type="button"
+              onClick={() => {
+                setQuery("");
+                fresh();
+              }}
+              aria-label="Clear search" className="grid size-6 shrink-0 place-items-center rounded-full text-muted hover:bg-raise2 hover:text-fg">
               <IconClose size={13} />
             </button>
           ) : null}
@@ -260,7 +293,8 @@ export function PairsBoard({ coins, stats, images, byPool, burned, links, offici
 
   const nothingYet = !waiting && rows.length === 0;
   const noMatch = !waiting && rows.length > 0 && listed.length === 0;
-  const invite = !waiting && rows.length > 0 && rows.length < 6 && filter === "all" && !query && listed.length <= shown;
+  const invite = !waiting && rows.length > 0 && rows.length < 6 && filter === "all" && !query && pages === 1;
+  const pager = <Pager at={at} pages={pages} count={listed.length} size={size} onPick={turn} />;
 
   const list = (
     <div className="card pairs-card overflow-hidden">
@@ -296,7 +330,7 @@ export function PairsBoard({ coins, stats, images, byPool, burned, links, offici
         </ul>
       ) : (
         <ul ref={listBox}>
-          {page.map((row) => {
+          {shown.map((row) => {
             const pending = !row.coin.preview && !tradesReady && row.stats.volEth === undefined;
             const token = row.token;
             const isNew = row.born !== undefined && now - row.born < DAY;
@@ -377,10 +411,8 @@ export function PairsBoard({ coins, stats, images, byPool, burned, links, offici
           })}
         </ul>
       )}
-      {listed.length > shown ? (
-        <button type="button" onClick={() => setShown((n) => n + PAGE.list)} className="w-full border-t border-line/70 py-3 text-sm font-medium text-muted hover:text-fg">
-          Show more ({listed.length - shown} left)
-        </button>
+      {!waiting && pages > 1 ? (
+        <div className="border-t border-line/70">{pager}</div>
       ) : invite ? (
         <Link to="/launch" className="pair-invite border-t border-line/60">
           <span className="grid size-10 shrink-0 place-items-center rounded-full border border-dashed border-edge text-muted">
@@ -409,7 +441,7 @@ export function PairsBoard({ coins, stats, images, byPool, burned, links, offici
                 </span>
               </li>
             ))
-          : page.map((row) => {
+          : shown.map((row) => {
               const token = row.token;
               const pending = !row.coin.preview && !tradesReady && row.stats.volEth === undefined;
               const isNew = row.born !== undefined && now - row.born < DAY;
@@ -474,11 +506,7 @@ export function PairsBoard({ coins, stats, images, byPool, burned, links, offici
           </li>
         ) : null}
       </ul>
-      {listed.length > shown ? (
-        <button type="button" onClick={() => setShown((n) => n + PAGE.grid)} className="btn btn-secondary mx-auto mt-5 flex">
-          Show more ({listed.length - shown} left)
-        </button>
-      ) : null}
+      {!waiting && pages > 1 ? <div className="mt-4">{pager}</div> : null}
     </>
   );
 
@@ -561,6 +589,36 @@ function ViewToggle({ view, onChange }: { view: BoardView; onChange: (view: Boar
         <span className="sr-only">List</span>
       </button>
     </div>
+  );
+}
+
+/** Page buttons under the board: back, the pages (pageSlots in board-rules.ts), on; and which coins these are. */
+function Pager({ at, pages, count, size, onPick }: { at: number; pages: number; count: number; size: number; onPick: (page: number) => void }) {
+  return (
+    <nav className="board-pager" aria-label="Board pages">
+      <span className="board-pager-range num">
+        {(at - 1) * size + 1}–{Math.min(count, at * size)} of {count}
+      </span>
+      <span className="board-pager-pages">
+        <button type="button" onClick={() => onPick(at - 1)} disabled={at <= 1} aria-label="Previous page" title="Previous page">
+          <IconChevronLeft size={15} />
+        </button>
+        {pageSlots(at, pages).map((slot, i) =>
+          slot === "gap" ? (
+            <span key={`gap${i}`} aria-hidden className="board-pager-gap">
+              …
+            </span>
+          ) : (
+            <button key={slot} type="button" onClick={() => onPick(slot)} aria-current={slot === at ? "page" : undefined} aria-label={`Page ${slot}`} className="num">
+              {slot}
+            </button>
+          ),
+        )}
+        <button type="button" onClick={() => onPick(at + 1)} disabled={at >= pages} aria-label="Next page" title="Next page">
+          <IconChevronRight size={15} />
+        </button>
+      </span>
+    </nav>
   );
 }
 

@@ -58,7 +58,7 @@ export function HomeBanner({ stats, live }: { stats: HeroStat[]; live: boolean }
             title: "Be first through the gate.",
             body: (
               <>
-                Chimi moves to GIWA mainnet when it opens. Join the waitlist for the OG seal and a first-week points boost: one signature, no gas.
+                Chimi moves to GIWA mainnet when it opens. Join the waitlist for the OG seal and a first-week points boost: just your email or wallet, nothing to sign.
                 {waiting ? (
                   <>
                     {" "}

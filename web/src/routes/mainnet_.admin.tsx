@@ -12,7 +12,8 @@ import { Blockie, Note, Seg } from "@/components/chimi/ui";
  * Who has joined the mainnet waitlist, for the site's operator. Not linked from anywhere and not indexed. It asks for
  * the admin token (CHIMI_ADMIN_TOKEN) once and keeps it in this browser only; the list itself comes from
  * GET /api/waitlist?export=json with that token, so without it this page shows nothing. Newest first by default, a
- * page of rows at a time; whether each wallet on the page has a Dojang is read from the chain as the page shows it.
+ * page of rows at a time; each row is a wallet or an email, and whether each wallet on the page has a Dojang is read
+ * from the chain as the page shows it.
  */
 
 export const Route = createFileRoute("/mainnet_/admin")({
@@ -102,15 +103,16 @@ function WaitlistAdmin() {
   const shown = useMemo(() => {
     if (!rows) return [];
     const q = query.trim().toLowerCase();
-    const list = q ? rows.filter((r) => r.wallet.includes(q)) : rows;
+    const list = q ? rows.filter((r) => r.contact.includes(q)) : rows;
     return order === "newest" ? [...list].reverse() : list;
   }, [rows, order, query]);
   const pages = Math.max(1, Math.ceil(shown.length / PAGE));
   const at = Math.min(page, pages - 1);
   const slice = shown.slice(at * PAGE, at * PAGE + PAGE);
-  const profiles = useProfiles(useMemo(() => slice.map((r) => r.wallet), [slice]));
+  const profiles = useProfiles(useMemo(() => slice.filter((r) => r.kind === "wallet").map((r) => r.contact), [slice]));
   const now = loadedAt ?? 0;
   const lastDay = rows ? rows.filter((r) => now - r.at < DAY_MS).length : 0;
+  const emails = rows ? rows.filter((r) => r.kind === "email").length : 0;
 
   if (!token || !rows) {
     return (
@@ -151,7 +153,8 @@ function WaitlistAdmin() {
           <p className="eyebrow">Admin</p>
           <h1 className="mt-1 text-[28px] leading-tight font-semibold tracking-[-0.03em]">Mainnet waitlist</h1>
           <p className="mt-1 text-sm text-muted">
-            <span className="num font-semibold text-fg">{rows.length.toLocaleString("en-US")}</span> joined ·{" "}
+            <span className="num font-semibold text-fg">{rows.length.toLocaleString("en-US")}</span> joined (
+            <span className="num">{(rows.length - emails).toLocaleString("en-US")}</span> wallets, <span className="num">{emails.toLocaleString("en-US")}</span> emails) ·{" "}
             <span className="num font-semibold text-fg">{lastDay.toLocaleString("en-US")}</span> in the last 24 hours
           </p>
         </div>
@@ -195,9 +198,9 @@ function WaitlistAdmin() {
               setQuery(e.target.value);
               setPage(0);
             }}
-            placeholder="Find a wallet (0x…)"
+            placeholder="Find an email or wallet"
             className="field pl-9"
-            aria-label="Find a wallet"
+            aria-label="Find an email or wallet"
           />
         </label>
       </div>
@@ -205,27 +208,39 @@ function WaitlistAdmin() {
       <div className="card mt-4 overflow-hidden">
         <div className="th grid grid-cols-[4.5rem_minmax(0,1fr)_5.5rem_9rem] gap-3 border-b border-line/70 px-4 py-3 max-sm:grid-cols-[3.5rem_minmax(0,1fr)_6.5rem] sm:px-5">
           <span>Place</span>
-          <span>Wallet</span>
+          <span>Email or wallet</span>
           <span className="max-sm:hidden">Dojang</span>
           <span className="text-right">Joined</span>
         </div>
         {slice.length === 0 ? (
-          <p className="px-5 py-10 text-center text-sm text-muted">{rows.length === 0 ? "Nobody has joined yet." : "No wallet matches that."}</p>
+          <p className="px-5 py-10 text-center text-sm text-muted">{rows.length === 0 ? "Nobody has joined yet." : "Nothing on the list matches that."}</p>
         ) : (
           <ul>
             {slice.map((r) => {
-              const p = profiles[r.wallet];
+              const p = r.kind === "wallet" ? profiles[r.contact] : undefined;
               return (
-                <li key={r.wallet} className="grid grid-cols-[4.5rem_minmax(0,1fr)_5.5rem_9rem] items-center gap-3 border-b border-line/60 px-4 py-2.5 last:border-0 max-sm:grid-cols-[3.5rem_minmax(0,1fr)_6.5rem] sm:px-5">
+                <li key={r.contact} className="grid grid-cols-[4.5rem_minmax(0,1fr)_5.5rem_9rem] items-center gap-3 border-b border-line/60 px-4 py-2.5 last:border-0 max-sm:grid-cols-[3.5rem_minmax(0,1fr)_6.5rem] sm:px-5">
                   <span className="num text-[14px] font-semibold">#{r.position.toLocaleString("en-US")}</span>
-                  <Link to="/u/$address" params={{ address: r.wallet }} className="flex min-w-0 items-center gap-2.5 hover:text-gold">
-                    <Blockie address={r.wallet} size={26} />
-                    <span className="min-w-0">
-                      <span className="block truncate text-[14px] font-medium">{p?.name ?? shortAddr(r.wallet)}</span>
-                      <span className="num block truncate text-[12px] text-faint">{r.wallet}</span>
+                  {r.kind === "wallet" ? (
+                    <Link to="/u/$address" params={{ address: r.contact }} className="flex min-w-0 items-center gap-2.5 hover:text-gold">
+                      <Blockie address={r.contact} size={26} />
+                      <span className="min-w-0">
+                        <span className="block truncate text-[14px] font-medium">{p?.name ?? shortAddr(r.contact)}</span>
+                        <span className="num block truncate text-[12px] text-faint">{r.contact}</span>
+                      </span>
+                    </Link>
+                  ) : (
+                    <span className="flex min-w-0 items-center gap-2.5">
+                      <span className="grid size-[26px] shrink-0 place-items-center rounded-full bg-raise2 text-[12px] font-semibold text-muted uppercase">{r.contact[0]}</span>
+                      <span className="min-w-0">
+                        <span className="block truncate text-[14px] font-medium">{r.contact}</span>
+                        <span className="block text-[12px] text-faint">Email</span>
+                      </span>
                     </span>
-                  </Link>
-                  <span className="max-sm:hidden">{p ? p.verified ? <DojangMark verified /> : <span className="text-sm text-faint">No</span> : <span className="skeleton h-3.5 w-8" />}</span>
+                  )}
+                  <span className="max-sm:hidden">
+                    {r.kind === "email" ? <span className="text-sm text-faint">—</span> : p ? p.verified ? <DojangMark verified /> : <span className="text-sm text-faint">No</span> : <span className="skeleton h-3.5 w-8" />}
+                  </span>
                   <span className="text-right">
                     <span className="num block text-[13px]">{new Date(r.at).toLocaleString("en-US", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}</span>
                     <span className="block text-[12px] text-faint">{ago(Math.max(0, Math.floor((now - r.at) / 1000)))} ago</span>

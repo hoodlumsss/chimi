@@ -105,9 +105,9 @@ export function pageCards(network: string, l1 = "Ethereum"): Record<PageKey, Pag
     mainnet: {
       path: "/mainnet",
       title: "Mainnet waitlist · Chimi",
-      description: "Be first through the gate: join the Chimi mainnet waitlist. One signature, no gas.",
+      description: "Be first through the gate: join the Chimi mainnet waitlist with your email or wallet. Nothing to sign.",
       headline: "Be first through the gate",
-      sub: "Join the mainnet waitlist. One signature, no gas.",
+      sub: "Join with your email or wallet. Nothing to sign.",
     },
   };
 }

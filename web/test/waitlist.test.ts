@@ -1,23 +1,48 @@
 // npm test
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import { recoverMessageAddress } from "viem";
-import { csvRow, ordinal, PERKS, shareText, waitlistMessage } from "../src/lib/chimi/waitlist-rules.ts";
+import { contactKind, CSV_HEADER, csvRow, ordinal, PERKS, readContact, shareText } from "../src/lib/chimi/waitlist-rules.ts";
 
-test("the join message names the wallet (lowercase) and the time", () => {
-  const msg = waitlistMessage("0xABCDEF0123456789abcdef0123456789ABCDEF01", Date.UTC(2026, 10, 20, 12, 0, 0));
-  assert.equal(msg, "Chimi mainnet waitlist: add my wallet\n\nWallet: 0xabcdef0123456789abcdef0123456789abcdef01\nTime: 2026-11-20T12:00:00.000Z");
+test("a wallet address joins as itself, lowercase", () => {
+  assert.deepEqual(readContact("  0xABCDEF0123456789abcdef0123456789ABCDEF01 "), { kind: "wallet", value: "0xabcdef0123456789abcdef0123456789abcdef01" });
 });
 
-test("a signature over the join message recovers to the wallet, and only for that wallet and time", async () => {
-  const account = privateKeyToAccount(generatePrivateKey());
-  const time = Date.now();
-  const signature = await account.signMessage({ message: waitlistMessage(account.address, time) });
-  const signer = await recoverMessageAddress({ message: waitlistMessage(account.address, time), signature });
-  assert.equal(signer.toLowerCase(), account.address.toLowerCase());
-  const other = await recoverMessageAddress({ message: waitlistMessage(account.address, time + 1), signature });
-  assert.notEqual(other.toLowerCase(), account.address.toLowerCase());
+test("an email joins lowercase and trimmed", () => {
+  assert.deepEqual(readContact(" Jin.Park+chimi@Gmail.com\n"), { kind: "email", value: "jin.park+chimi@gmail.com" });
+  assert.deepEqual(readContact("a@b.co.kr"), { kind: "email", value: "a@b.co.kr" });
+});
+
+test("anything else is turned away", () => {
+  for (const bad of [
+    "",
+    "   ",
+    "0x123",
+    "0xABCDEF0123456789abcdef0123456789ABCDEF0",
+    "0xZZCDEF0123456789abcdef0123456789ABCDEF01",
+    "chimi.club",
+    "@chimi_giwa",
+    "jin@",
+    "jin@gmail",
+    "jin@gmail.c",
+    "jin @gmail.com",
+    "jin@@gmail.com",
+    "jin@-gmail.com",
+    "jin@gmail..com",
+    '"jin"@gmail.com',
+    "jin,park@gmail.com",
+    "=cmd@gmail.com",
+    "+1@gmail.com",
+    "jin@gmail.com,other@gmail.com",
+    `${"a".repeat(65)}@gmail.com`,
+    `a@${"b".repeat(250)}.com`,
+  ]) {
+    assert.equal(readContact(bad), null, bad);
+  }
+});
+
+test("a name on the list reads back as a wallet or an email", () => {
+  assert.equal(contactKind("0xabcdef0123456789abcdef0123456789abcdef01"), "wallet");
+  assert.equal(contactKind("jin@gmail.com"), "email");
 });
 
 test("places read as ordinals", () => {
@@ -30,8 +55,10 @@ test("the share text carries the place and stays within a post", () => {
   assert.ok(text.length < 250);
 });
 
-test("the read-out row is wallet, place, ISO time", () => {
-  assert.equal(csvRow("0xAbC0000000000000000000000000000000000001", 7, Date.UTC(2026, 10, 21)), "0xabc0000000000000000000000000000000000001,7,2026-11-21T00:00:00.000Z");
+test("the read-out row is the email or wallet, which it is, place, ISO time", () => {
+  assert.equal(CSV_HEADER, "contact,kind,position,joined_at");
+  assert.equal(csvRow("0xAbC0000000000000000000000000000000000001", 7, Date.UTC(2026, 10, 21)), "0xabc0000000000000000000000000000000000001,wallet,7,2026-11-21T00:00:00.000Z");
+  assert.equal(csvRow("jin@gmail.com", 8, Date.UTC(2026, 11, 9)), "jin@gmail.com,email,8,2026-12-09T00:00:00.000Z");
 });
 
 test("perks are listed", () => {

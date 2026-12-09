@@ -134,10 +134,10 @@ Without the Blob token there, coin pictures and house picture seals can't be upl
 
 If testnet users should get something on mainnet, snapshot first: CHIMI holders, points, Houses. That data lives in the old Redis and on GIWA Sepolia.
 
-The mainnet waitlist (`/mainnet`) promised its wallets the OG seal and a first-week points boost. Before step 6 switches Redis, export it from the testnet site:
+The mainnet waitlist (`/mainnet`) promised its wallets the OG seal and a first-week points boost, and its emails a note when mainnet opens. Before step 6 switches Redis, export it from the testnet site:
 
 ```bash
 curl -H "Authorization: Bearer $CHIMI_ADMIN_TOKEN" "https://www.chimi.club/api/waitlist?export=csv" -o chimi-mainnet-waitlist.csv
 ```
 
-It lists wallet, place and join time in order. It lives in the old Redis as the sorted set `chimi:waitlist:v1`.
+It lists each email or wallet, which it is (`kind`), its place and join time, in order. Give the perks to the wallets and write to the emails. It lives in the old Redis as the sorted set `chimi:waitlist:v1`.

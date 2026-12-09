@@ -1,6 +1,7 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { DOJANG_URL } from "@/lib/chimi/identity";
+import { shortAddr } from "@/lib/chimi/market";
 import { NETWORK } from "@/lib/chimi/network";
 import { ordinal, PERKS, shareText } from "@/lib/chimi/waitlist-rules";
 import { useWaitlist } from "@/lib/chimi/waitlist";
@@ -9,9 +10,10 @@ import { Note } from "@/components/chimi/ui";
 import { pageMeta } from "@/lib/chimi/share-rules";
 
 /*
- * The mainnet waitlist. Chimi runs on GIWA Sepolia until GIWA mainnet opens; a wallet that joins here (one signature,
- * free, no gas) gets the perks on mainnet (PERKS in lib/chimi/waitlist-rules.ts). The roof carries the pitch, the
- * count and the join; under it what joining gets you, what to do meanwhile, and the plain answers.
+ * The mainnet waitlist. Chimi runs on GIWA Sepolia until GIWA mainnet opens. You join here with an email or a wallet
+ * address (nothing to sign, no gas): a wallet gets the perks on mainnet (PERKS in lib/chimi/waitlist-rules.ts), an
+ * email is told when mainnet opens. The roof carries the pitch, the count and the join; under it what joining gets
+ * you, what to do meanwhile, and the plain answers.
  */
 
 export const Route = createFileRoute("/mainnet")({
@@ -20,15 +22,20 @@ export const Route = createFileRoute("/mainnet")({
 });
 
 const FAQ: [q: string, a: string][] = [
-  ["Does joining cost anything?", "No. You sign one message in your wallet. It isn't a transaction, so there's no gas and nothing leaves your wallet."],
+  ["Does joining cost anything?", "No. Type your email or your wallet address and you're on. There's nothing to sign and no transaction, so no gas."],
+  ["Email or wallet?", "Either. The OG seal and the points boost go to wallets, so join with your wallet to get them. With an email, we'll write to you when mainnet opens, and use it for nothing else."],
   ["Do I need a Dojang?", "Not to join. Points on Chimi only go to wallets with a GIWA Dojang, on mainnet as now, so the points boost needs one."],
   ["When does mainnet open?", "When GIWA opens its mainnet. GIWA hasn't announced a date; the waitlist hears first."],
   ["Can I lose my place?", "No. Your place is the order you joined in, and it doesn't change."],
 ];
 
 function MainnetPage() {
-  const { status, joining, error, join, account } = useWaitlist();
-  const entry = status?.entry ?? null;
+  const { status, joined, hasWallet, joining, error, join, account } = useWaitlist();
+  const [value, setValue] = useState("");
+  // Joined already, and adding an email or another wallet.
+  const [adding, setAdding] = useState(false);
+  const entry = joined?.entry ?? null;
+  const closed = status?.open === false;
   const count = status?.count;
   const origin = typeof window === "undefined" ? "https://www.chimi.club" : window.location.origin;
   const share = entry ? `https://x.com/intent/post?text=${encodeURIComponent(shareText(entry.position))}&url=${encodeURIComponent(`${origin}/mainnet`)}` : "";
@@ -68,37 +75,103 @@ function MainnetPage() {
               </p>
               <h1 className="mt-2 text-[32px] leading-[1.02] font-semibold tracking-[-0.04em] text-balance sm:text-[44px]">Be first through the gate.</h1>
               <p className="mt-3 text-[15px] leading-relaxed text-fg/80">
-                Chimi moves to GIWA mainnet when it opens. Join the waitlist and your wallet gets the OG seal and a first-week points boost there. One signature: free, no gas.
+                Chimi moves to GIWA mainnet when it opens. Join with your wallet for the OG seal and a first-week points boost there, or with your email to hear the day it opens.
               </p>
-              <div className="mt-5 flex flex-wrap items-center gap-2">
-                {entry ? (
-                  <>
+              {joined && !adding ? (
+                <>
+                  <div className="mt-5 flex flex-wrap items-center gap-2">
                     <span className="btn btn-light pointer-events-none">
                       <IconCheck size={16} />
-                      You’re {ordinal(entry.position)} through the gate
+                      You’re {ordinal(joined.entry.position)} through the gate
                     </span>
                     <a href={share} target="_blank" rel="noopener noreferrer" className="btn btn-glass">
                       <IconX size={14} />
                       Share on X
                     </a>
-                  </>
-                ) : (
-                  <button type="button" onClick={() => void join()} disabled={joining || status?.open === false} className="btn btn-primary btn-lg">
-                    <IconWallet size={17} />
-                    {joining ? "Sign in your wallet…" : account ? "Join the waitlist" : "Connect and join"}
-                  </button>
-                )}
-              </div>
-              {entry ? (
-                <p className="mt-2.5 text-[13px] text-fg/60">
-                  Joined {new Date(entry.at).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}. Your place doesn’t change.
-                </p>
-              ) : status?.open === false ? (
-                <p className="mt-2.5 text-[13px] text-fg/60">The waitlist opens soon.</p>
-              ) : null}
+                  </div>
+                  <p className="mt-2.5 text-[13px] text-fg/60">
+                    Joined {new Date(joined.entry.at).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })} with{" "}
+                    <span className={joined.kind === "wallet" ? "num" : undefined}>{joined.kind === "wallet" ? shortAddr(joined.contact) : joined.contact}</span>. Your place doesn’t change.
+                  </p>
+                  {hasWallet ? (
+                    <button type="button" onClick={() => setAdding(true)} className="waitlist-link mt-1.5 text-[13px] text-fg/60">
+                      Add an email or another wallet
+                    </button>
+                  ) : (
+                    <p className="mt-1.5 text-[13px] text-fg/75">
+                      We’ll email you when mainnet opens. The OG seal and points boost go to wallets:{" "}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAdding(true);
+                          if (account) setValue(account);
+                        }}
+                        className="waitlist-link font-semibold text-fg"
+                      >
+                        add your wallet
+                      </button>
+                      .
+                    </p>
+                  )}
+                </>
+              ) : (
+                <form
+                  className="mt-5"
+                  noValidate
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    const website = String(new FormData(e.currentTarget).get("website") ?? "");
+                    if (await join(value, website)) {
+                      setValue("");
+                      setAdding(false);
+                    }
+                  }}
+                >
+                  <div className="waitlist-join">
+                    <label htmlFor="waitlist-contact" className="sr-only">
+                      Email or wallet address
+                    </label>
+                    <input
+                      id="waitlist-contact"
+                      name="contact"
+                      type="text"
+                      inputMode="email"
+                      autoComplete="email"
+                      autoCapitalize="none"
+                      autoCorrect="off"
+                      spellCheck={false}
+                      value={value}
+                      onChange={(e) => setValue(e.target.value)}
+                      placeholder="Email or 0x wallet address"
+                      disabled={closed}
+                      aria-invalid={error ? true : undefined}
+                      aria-describedby={error ? "waitlist-error" : undefined}
+                    />
+                    <button type="submit" disabled={joining || closed} className="btn btn-primary btn-lg">
+                      {joining ? "Joining…" : "Join the waitlist"}
+                    </button>
+                  </div>
+                  {/* People never see this; bots that fill in every field do, and the server turns them away. */}
+                  <input type="text" name="website" tabIndex={-1} autoComplete="off" aria-hidden="true" className="waitlist-trap" />
+                  <p className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-fg/60">
+                    <span>{closed ? "The waitlist opens soon." : "Free, nothing to sign."}</span>
+                    {account && !closed && value.trim().toLowerCase() !== account.toLowerCase() ? (
+                      <button type="button" onClick={() => setValue(account)} className="waitlist-link inline-flex items-center gap-1.5 text-fg/80">
+                        <IconWallet size={13} />
+                        Use my wallet <span className="num">{shortAddr(account)}</span>
+                      </button>
+                    ) : null}
+                    {adding ? (
+                      <button type="button" onClick={() => setAdding(false)} className="waitlist-link text-fg/60">
+                        Cancel
+                      </button>
+                    ) : null}
+                  </p>
+                </form>
+              )}
               {error ? (
                 <Note kind="bad" className="mt-3 max-w-[420px]">
-                  {error}
+                  <span id="waitlist-error">{error}</span>
                 </Note>
               ) : null}
             </div>

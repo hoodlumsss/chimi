@@ -5,6 +5,7 @@ import { fmtPoints } from "@/lib/chimi/rewards";
 import { HowItWorks } from "@/components/chimi/how-it-works";
 import { IconArrowRight, IconInfo, IconPlus } from "@/components/chimi/icons";
 import { LoopVideo, ROOF } from "@/components/chimi/loop-video";
+import { RoofBirds } from "@/components/chimi/roof-birds";
 import { duration, useNow } from "@/components/chimi/rewards-bits";
 import { NETWORK } from "@/lib/chimi/network";
 import { useWaitlistCount } from "@/lib/chimi/waitlist";
@@ -27,8 +28,8 @@ function Stats({ stats }: { stats: HeroStat[] }) {
   return (
     <dl className="glass grid grid-cols-3 rounded-2xl px-1 py-2.5">
       {stats.map(([label, value], i) => (
-        <div key={label} className={`min-w-0 px-4 ${i ? "border-l border-white/10" : ""}`}>
-          <dt className="truncate text-xs text-fg/60">{label}</dt>
+        <div key={label} className={`min-w-0 px-3 sm:px-4 ${i ? "border-l border-white/10" : ""}`}>
+          <dt className="truncate text-[11px] text-fg/60 sm:text-xs">{label}</dt>
           <dd className="num mt-0.5 truncate text-[16px] font-semibold tracking-[-0.02em]">{value === null ? <span className="skeleton mt-1 h-4 w-12 opacity-60" /> : value}</dd>
         </div>
       ))}
@@ -167,6 +168,7 @@ export function HomeBanner({ stats, live }: { stats: HeroStat[]; live: boolean }
           <img src="/banner.webp" alt="" fetchPriority="high" className="absolute inset-0 -z-20 size-full object-cover object-[center_42%] max-sm:object-[100%_42%]" />
         </picture>
         <LoopVideo wide={ROOF.wide} narrow={ROOF.narrow} className="absolute inset-0 -z-20 size-full object-cover object-[center_42%] max-sm:object-[100%_42%]" />
+        <RoofBirds />
         <div className="banner-fog -z-10" />
         <div className="roof-scrim absolute inset-0 -z-10" />
 
@@ -202,6 +204,11 @@ export function HomeBanner({ stats, live }: { stats: HeroStat[]; live: boolean }
         <div className="absolute right-6 bottom-5 hidden lg:block">
           <Stats stats={stats} />
         </div>
+      </div>
+
+      {/* Narrower screens have no room for the numbers on the roof, so they sit just under it. */}
+      <div className="mt-3 lg:hidden">
+        <Stats stats={stats} />
       </div>
     </section>
   );

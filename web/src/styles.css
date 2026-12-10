@@ -518,11 +518,11 @@
   filter: blur(10px);
   opacity: 0.55;
   mix-blend-mode: screen;
-  animation: mist-drift 16s ease-in-out infinite alternate;
+  animation: mist-drift 9s ease-in-out infinite alternate;
 }
 
 .banner-fog-b {
-  animation-duration: 24s;
+  animation-duration: 14s;
   animation-direction: alternate-reverse;
   opacity: 0.4;
 }
@@ -1226,6 +1226,62 @@
   width: 30px;
   background: var(--color-fg);
 }
+/*
+ * Birds on the banner's roof (roof-birds.tsx). The layer is the whole roof picture, placed by script the way the
+ * picture is cropped; it sits over the art and under the mist. A bird's box stands on its feet at its perch, and
+ * `--face` turns it to the way it is going. Flying, its wings beat and its legs and folded wing are hidden.
+ */
+.roof-birds {
+  position: absolute;
+  z-index: -20;
+  pointer-events: none;
+}
+.roof-bird {
+  position: absolute;
+  width: calc(var(--bird, 20px) * var(--size, 1) * 1.25);
+  height: calc(var(--bird, 20px) * var(--size, 1));
+  translate: -50% -97%;
+  transform-origin: 50% 100%;
+  filter: drop-shadow(0 0 3px rgba(150, 170, 230, 0.18));
+}
+.roof-bird-turn {
+  width: 100%;
+  height: 100%;
+  scale: var(--face, 1) 1;
+  transition: scale 0.14s ease;
+}
+.roof-bird svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+.roof-bird .b-head {
+  transform-box: fill-box;
+  transform-origin: 25% 85%;
+}
+.roof-bird .b-wings {
+  display: none;
+  transform-box: fill-box;
+  transform-origin: 50% 100%;
+}
+.roof-bird[data-pose="fly"] .b-wings {
+  display: inline;
+  animation: bird-flap 0.17s ease-in-out infinite alternate;
+}
+.roof-bird[data-pose="fly"] .b-legs,
+.roof-bird[data-pose="fly"] .b-fold {
+  display: none;
+}
+@keyframes bird-flap {
+  from {
+    transform: scaleY(1);
+  }
+  to {
+    transform: scaleY(-0.55);
+  }
+}
+
 /* A dot is small to see but not to press: the pressable box is taller than the bar. */
 .home-dot {
   position: relative;

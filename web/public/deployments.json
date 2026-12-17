@@ -28,6 +28,10 @@
     "address": "0x7B8cE7581A18485eFB757254DA7Fb3E3B7921066",
     "block": 42106751
   },
+  "holderRewards": {
+    "address": "0xb8032A5BDD383aEbB87e03a73f36Bd9db7BD2852",
+    "block": 44147614
+  },
   "tips": {
     "address": "0x5C3bec28e876bC41a36f5fb2CEB4bf18703E0bAC",
     "block": 41794146

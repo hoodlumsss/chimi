@@ -35,7 +35,10 @@ interface IOwnedHRL {
 ///         first; after, it checks what was deployed. Uses GIWA's own WETH (the OP Stack predeploy), so the unwrap
 ///         into a CoinRewards clone is tried for real.
 ///
-///         GIWA_RPC=https://sepolia-rpc.giwa.io forge test --match-contract ChimiHolderRewardsLiveForkTest
+///         FOUNDRY_PROFILE=deploy GIWA_RPC=https://sepolia-rpc.giwa.io forge test --match-contract ChimiHolderRewardsLiveForkTest
+///
+///         (FOUNDRY_PROFILE=deploy because the live contracts were built with it; the code check fails under the default
+///         profile's optimizer settings.)
 ///
 ///         Without GIWA_RPC every test here is skipped.
 contract ChimiHolderRewardsLiveForkTest is Test {

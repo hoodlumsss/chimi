@@ -46,6 +46,7 @@ import { calloutsOf, xHandleOf } from "@/lib/chimi/x-rules";
 import { XPostCard } from "@/components/chimi/x-post";
 import { FlywheelCard } from "@/components/chimi/flywheel-card";
 import { BurnCard } from "@/components/chimi/burn-card";
+import { HolderRewardsCard } from "@/components/chimi/holder-rewards";
 import { toast } from "@/components/chimi/toast";
 import { EthLogo, TokenLogo } from "@/components/chimi/token-logo";
 import { Blockie, Change, CopyButton, Empty, Modal, Note, Seg, TraderLink } from "@/components/chimi/ui";
@@ -796,6 +797,8 @@ function CoinPage() {
           <CreatorLockCard token={coin.token} symbol={coin.symbol} />
 
           <CreatorFeesCard coin={coin} bump={reload} />
+
+          <HolderRewardsCard coin={coin} fees={fees} />
 
           {deployment?.burner && coin.token.toLowerCase() === deployment.burner.chimi.toLowerCase() ? (
             <BurnCard compact />

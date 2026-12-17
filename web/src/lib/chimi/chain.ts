@@ -23,7 +23,10 @@ export const factoryAbi = parseAbi([
   "function createTokenMemeInstantQuoteWithEth(string name, string symbol) payable returns (address token)",
   "function createTokenWithEth(string name, string symbol, bool burnOwnCoin) payable returns (address token)",
   "function createTokenWithEthLocked(string name, string symbol, bool burnOwnCoin, uint64 lockCliff, uint64 lockVesting) payable returns (address token, uint256 lockId)",
+  "function launch(string name, string symbol, bool burnOwnCoin, bool holderRewards) payable returns (address token)",
+  "function launchLocked(string name, string symbol, bool burnOwnCoin, bool holderRewards, uint64 lockCliff, uint64 lockVesting) payable returns (address token, uint256 lockId)",
   "event FeeChoice(address indexed token, bool burnsOwnCoin, address burner)",
+  "event HolderRewardsChoice(address indexed token, address rewards, uint16 holderBps, uint16 burnBps)",
   "function allTokensLength() view returns (uint256)",
   "function allTokens(uint256) view returns (address)",
   "function getPool(address token) view returns ((address creator, address uniPool, uint256 positionId, uint128 liquidity, int24 tickLower, int24 tickUpper))",
@@ -127,6 +130,35 @@ export const burnerAbi = parseAbi([
   "event CoinBoughtAndBurned(address indexed coin, uint256 wethIn, uint256 coinsBurned)",
 ]);
 
+/** "Rewards to holders" (contracts/src/ChimiHolderRewards.sol): each such coin's CoinRewards, created at launch. */
+export const holderRewardsAbi = parseAbi([
+  "function rewardsOf(address coin) view returns (address)",
+  "function rewardCoinsLength() view returns (uint256)",
+  "function rewardCoins(uint256) view returns (address)",
+]);
+
+/** A coin's CoinRewards: takes the lock's leg as WETH; `share` passes the holders' part into the coin as ETH and the
+ *  burn's part (when the coin also burns itself) to its CoinBurner. Anyone may call `share`. */
+export const coinRewardsAbi = parseAbi([
+  "function config() view returns (address coin, address burner, uint16 burnBps)",
+  "function pending() view returns (uint256)",
+  "function totalToHolders() view returns (uint256)",
+  "function totalToBurner() view returns (uint256)",
+  "function share() returns (uint256 toHolders, uint256 toBurner)",
+]);
+
+/** A coin launched with holder rewards (contracts/src/ChimiCoin.sol): holders claim their ETH from the coin itself. */
+export const chimiCoinAbi = parseAbi([
+  "function rewardsOf(address holder) view returns (uint256)",
+  "function rewardsClaimed(address holder) view returns (uint256)",
+  "function claimRewards(address holder) returns (uint256 amount)",
+  "function totalRewardsDistributed() view returns (uint256)",
+  "function pendingRewards() view returns (uint256)",
+  "function earningSupply() view returns (uint256)",
+  "function excluded(address account) view returns (bool)",
+  "event RewardsClaimed(address indexed holder, uint256 amount)",
+]);
+
 export const coinBurnerAbi = parseAbi([
   "function pending() view returns (uint256)",
   "function totalSpent() view returns (uint256)",
@@ -192,6 +224,11 @@ export type Deployment = {
    * offer to lock the first buy. Absent until it's deployed.
    */
   creatorLock?: { address: Address; block: number };
+  /**
+   * "Rewards to holders" (ChimiHolderRewards; the pad is ChimiPadV4). Its presence means launches offer the box, and
+   * launch through `launch`/`launchLocked`. Absent until it's deployed.
+   */
+  holderRewards?: { address: Address; block: number };
 };
 
 /** The DEXes, oldest first. A deployment from before the second one has just its first. */

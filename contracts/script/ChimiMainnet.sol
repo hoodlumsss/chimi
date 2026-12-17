@@ -9,7 +9,8 @@ import {
 } from "@openzeppelin/contracts/proxy/transparent/TransparentUpgradeableProxy.sol";
 import {ArcBpsSource} from "../src/ArcBpsSource.sol";
 import {ChimiBurner} from "../src/ChimiBurner.sol";
-import {ChimiPadV3} from "../src/ChimiPadV3.sol";
+import {ChimiPadV4} from "../src/ChimiPadV4.sol";
+import {ChimiHolderRewards} from "../src/ChimiHolderRewards.sol";
 import {ChimiCreatorLock} from "../src/ChimiCreatorLock.sol";
 import {ChimiTips} from "../src/ChimiTips.sol";
 import {InstantErc20QuoteFactoryProxyInit} from "../src/InstantErc20QuoteFactoryProxyInit.sol";
@@ -38,7 +39,7 @@ interface IRouterFactoryMain {
 ///              goes to the platform wallet.
 ///           2. CHIMI: `launchChimi` launches it on the pad just deployed, or it is a token that already has a pool.
 ///           3. `deployBurns` + `wireBurns`: the ChimiBurner (fixed to CHIMI, the router of CHIMI's pool and that pool's
-///              fee) and the pad's implementation with the launch choice; the pad's 5% share then goes to the burner,
+///              fee), the creator lock, the holder rewards and the pad's implementation with the launch choices; the pad's 5% share then goes to the burner,
 ///              the pad is upgraded, and launches made before (CHIMI's own, when it launched here) are pointed at the
 ///              burner too.
 ///           4. `deployTips`: tips to streaming creators (90% creator, 10% platform).
@@ -85,6 +86,8 @@ library ChimiMainnet {
         address padImpl;
         /// Holds creators' locked first buys (ChimiPadV3.createTokenWithEthLocked).
         address creatorLock;
+        /// Creates each holder-rewards coin's CoinRewards (ChimiPadV4.launch with holderRewards).
+        address holderRewards;
     }
 
     // ─── 1. the stack ───────────────────────────────────────────────────────────────────────────────────────────
@@ -180,11 +183,12 @@ library ChimiMainnet {
         b.burner = address(burner);
         b.coinBurnerImpl = burner.COIN_BURNER_IMPL();
         b.creatorLock = address(new ChimiCreatorLock(s.pad));
-        b.padImpl = address(new ChimiPadV3(weth, 18, weth, b.burner, b.creatorLock));
+        b.holderRewards = address(new ChimiHolderRewards(weth, s.pad));
+        b.padImpl = address(new ChimiPadV4(weth, 18, weth, b.burner, b.creatorLock, b.holderRewards));
     }
 
-    /// @notice The pad's 5% share goes to the burner, the pad gets the launch choice and the creator first-buy lock
-    ///         (ChimiPadV3), and launches made before now
+    /// @notice The pad's 5% share goes to the burner, the pad gets the launch choices (burn my coin, rewards to
+    ///         holders) and the creator first-buy lock (ChimiPadV4), and launches made before now
     ///         (whose 5% went to the platform) feed the burner too. Returns how many of those were moved.
     function wireBurns(Stack memory s, Burns memory b, address platform) internal returns (uint256 moved) {
         InstantErc20QuoteFactoryProxyInit(payable(s.pad)).setStakingPool(b.burner);

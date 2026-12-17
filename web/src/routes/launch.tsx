@@ -5,7 +5,7 @@ import { POOL_FEE, factoryAbi } from "@/lib/chimi/chain";
 import { publicClient } from "@/lib/chimi/client";
 import { ethText, money } from "@/lib/chimi/format";
 import { useEthUsd } from "@/lib/chimi/live";
-import { bpsLabel, hasFeeChoice, splitFor, type FeeSplit } from "@/lib/chimi/fee-split";
+import { bpsLabel, hasFeeChoice, hasHolderRewards, splitFor, type FeeSplit } from "@/lib/chimi/fee-split";
 import { CLIFF_PRESETS, DAY, VEST_PRESETS, describePlan, planProblem } from "@/lib/chimi/creator-lock-rules";
 import { feeLabel, fmt, short } from "@/lib/chimi/market";
 import { saveTokenMeta, shrinkImage } from "@/lib/chimi/meta";
@@ -61,6 +61,7 @@ function LaunchPage() {
   const [devBuy, setDevBuy] = useState("");
   // Burn the coin with 10% of its fees: ticked unless the creator unticks it.
   const [burnOwn, setBurnOwn] = useState(true);
+  const [holderRewards, setHolderRewards] = useState(true);
   // Lock the first buy in the public creator lock: off unless the creator ticks it.
   const [lockOn, setLockOn] = useState(false);
   const [cliffDays, setCliffDays] = useState("90");
@@ -162,7 +163,14 @@ function LaunchPage() {
       setBusy(true);
       setKind("");
       setNote("Confirm the launch in your wallet.");
-      const token = await createCoin(name.trim(), symbol.trim(), devBuy.trim() || "0", burnOwn, locking ? { cliff: cliffN * DAY, vesting: vestN * DAY } : undefined);
+      const token = await createCoin(
+        name.trim(),
+        symbol.trim(),
+        devBuy.trim() || "0",
+        burnOwn,
+        locking ? { cliff: cliffN * DAY, vesting: vestN * DAY } : undefined,
+        rewardsOffered && holderRewards,
+      );
       const profile = {
         description: description.trim(),
         image,
@@ -209,7 +217,8 @@ function LaunchPage() {
   const quote = virtualQuote ?? 0n;
   // New coins launch on the last DEX: its fee and how the ETH side of fees is shared.
   const choice = !!deployment && hasFeeChoice(deployment);
-  const split = deployment ? splitFor(deployment, burnOwn) : null;
+  const rewardsOffered = !!deployment && hasHolderRewards(deployment);
+  const split = deployment ? splitFor(deployment, burnOwn, rewardsOffered && holderRewards) : null;
   const coinName = symbol.trim() || "your coin";
   const launchFee = split?.fee ?? POOL_FEE;
   const received = buyOk ? tokensOut(buy, quote, launchFee) : 0n;
@@ -403,28 +412,29 @@ function LaunchPage() {
 
           {choice && split ? (
             <Panel step="4" title="Trading fees" sub={`Every trade pays the pool ${feeLabel(launchFee)}. Choose what your coin’s share of it does. This can’t be changed after launch.`}>
-              <button
-                type="button"
-                role="checkbox"
-                aria-checked={burnOwn}
-                aria-labelledby="burn-own-title"
-                aria-describedby="burn-own-body"
-                onClick={() => setBurnOwn(!burnOwn)}
-                className={`flex w-full items-start gap-3.5 rounded-2xl border px-4 py-3.5 text-left transition-colors ${burnOwn ? "border-gold/45 bg-gold/8" : "border-line hover:border-edge"}`}
-              >
-                <span className={`mt-0.5 grid size-5 shrink-0 place-items-center rounded-md border transition-colors ${burnOwn ? "border-gold bg-gold text-bg" : "border-edge bg-bg"}`} aria-hidden>
-                  {burnOwn ? <IconCheck size={13} /> : null}
-                </span>
-                <span className="min-w-0">
-                  <span id="burn-own-title" className="block text-[15px] font-semibold">
-                    Burn {coinName} with 10% of its fees
-                  </span>
-                  <span id="burn-own-body" className="mt-0.5 block text-sm leading-relaxed text-muted">
-                    Every day, 10% of the ETH your pool earns buys {coinName} back and burns it, taking it out of the supply for good. Your share is 70% instead of
-                    80%.
-                  </span>
-                </span>
-              </button>
+              <div className="grid gap-3">
+                <FeeChoiceBox
+                  id="burn-own"
+                  on={burnOwn}
+                  onToggle={() => setBurnOwn(!burnOwn)}
+                  title={`Burn ${coinName} with 10% of its fees`}
+                  body={
+                    rewardsOffered
+                      ? `Every day, 10% of the ETH your pool earns buys ${coinName} back and burns it, taking it out of the supply for good. Unticked, that 10% is yours.`
+                      : `Every day, 10% of the ETH your pool earns buys ${coinName} back and burns it, taking it out of the supply for good. Your share is 70% instead of 80%.`
+                  }
+                />
+                {rewardsOffered ? (
+                  <FeeChoiceBox
+                    id="holder-rewards"
+                    on={holderRewards}
+                    onToggle={() => setHolderRewards(!holderRewards)}
+                    title="Rewards to holders"
+                    badge="Recommended"
+                    body={`10% of the ETH your pool earns is shared among everyone holding ${coinName}, by how much they hold, paid in ETH. They claim it on the coin's page. Unticked, that 10% is yours.`}
+                  />
+                ) : null}
+              </div>
               <FeeBreakdown split={split} coin={symbol.trim() || "Coin"} />
             </Panel>
           ) : null}
@@ -518,13 +528,43 @@ function shareRows(split: FeeSplit, ticker: string): [string, string][] {
   if (split.ownBurnBps) rows.push([`${ticker || "Coin"} burn`, `${bpsLabel(split.ownBurnBps)}: buys ${ticker || "your coin"} and burns it`]);
   if (split.holdersBps) rows.push(["CHIMI flywheel", `${bpsLabel(split.chimiBurnBps + split.holdersBps)}: half burns CHIMI, half is paid to CHIMI holders`]);
   else if (split.chimiBurnBps) rows.push(["CHIMI burn", `${bpsLabel(split.chimiBurnBps)}: buys CHIMI and burns it`]);
+  if (split.coinHoldersBps) rows.push(["Holder rewards", `${bpsLabel(split.coinHoldersBps)}: shared among ${ticker || "your coin"}'s holders, in ETH`]);
   return rows;
+}
+
+/** One of the launch's fee choices, as a checkbox card. */
+function FeeChoiceBox({ id, on, onToggle, title, body, badge }: { id: string; on: boolean; onToggle: () => void; title: string; body: string; badge?: string }) {
+  return (
+    <button
+      type="button"
+      role="checkbox"
+      aria-checked={on}
+      aria-labelledby={`${id}-title`}
+      aria-describedby={`${id}-body`}
+      onClick={onToggle}
+      className={`flex w-full items-start gap-3.5 rounded-2xl border px-4 py-3.5 text-left transition-colors ${on ? "border-gold/45 bg-gold/8" : "border-line hover:border-edge"}`}
+    >
+      <span className={`mt-0.5 grid size-5 shrink-0 place-items-center rounded-md border transition-colors ${on ? "border-gold bg-gold text-bg" : "border-edge bg-bg"}`} aria-hidden>
+        {on ? <IconCheck size={13} /> : null}
+      </span>
+      <span className="min-w-0">
+        <span id={`${id}-title`} className="flex flex-wrap items-center gap-2 text-[15px] font-semibold">
+          {title}
+          {badge ? <span className="rounded-full border border-gold/40 bg-gold/10 px-2 py-px text-[11px] font-medium text-gold">{badge}</span> : null}
+        </span>
+        <span id={`${id}-body`} className="mt-0.5 block text-sm leading-relaxed text-muted">
+          {body}
+        </span>
+      </span>
+    </button>
+  );
 }
 
 /** Where the ETH side of the fee goes, as a bar and a key. */
 function FeeBreakdown({ split, coin }: { split: FeeSplit; coin: string }) {
   const parts = [
     { label: "You", bps: split.creatorBps, tone: "bg-gold" },
+    { label: `${coin} holders`, bps: split.coinHoldersBps, tone: "bg-indigo" },
     { label: `${coin} burn`, bps: split.ownBurnBps, tone: "bg-ok" },
     { label: "CHIMI burn", bps: split.chimiBurnBps, tone: "bg-ok/45" },
     { label: "Platform", bps: split.platformBps, tone: "bg-edge" },

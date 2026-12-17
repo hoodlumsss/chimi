@@ -308,6 +308,14 @@ export const IconCoinTip = (p: IconProps) => (
     <path d="M18.5 3v3M17 4.5h3M20.5 8.5v1.6M19.7 9.3h1.6" />
   </Svg>
 );
+/** A gift box: holder rewards. */
+export const IconGift = (p: IconProps) => (
+  <Svg {...p}>
+    <rect x="3.5" y="8" width="17" height="4" rx="1" />
+    <path d="M5 12v7.5a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V12M12 8v12.5" />
+    <path d="M12 8c-1.2-2.6-3.1-4-4.6-3.4-1.3.5-1 2.6.8 3.4M12 8c1.2-2.6 3.1-4 4.6-3.4 1.3.5 1 2.6-.8 3.4" />
+  </Svg>
+);
 /** A broadcast: a dot with waves either side. */
 export const IconBroadcast = (p: IconProps) => (
   <Svg {...p}>

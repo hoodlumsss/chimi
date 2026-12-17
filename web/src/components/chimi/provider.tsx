@@ -15,6 +15,7 @@ import {
 import {
   POOL_FEE,
   ROUTER_KEEPS,
+  chimiCoinAbi,
   creatorLockAbi,
   dexOf,
   erc20Abi,
@@ -62,7 +63,14 @@ type ChimiContext = {
    * `lock`: lock the first buy for the creator in the public creator lock (cliff and vesting in seconds). Only where the
    * pad offers it (deployment.creatorLock) and with a first buy.
    */
-  createCoin: (name: string, symbol: string, firstBuy: string, burnOwnCoin?: boolean, lock?: { cliff: number; vesting: number }) => Promise<Address>;
+  createCoin: (
+    name: string,
+    symbol: string,
+    firstBuy: string,
+    burnOwnCoin?: boolean,
+    lock?: { cliff: number; vesting: number },
+    holderRewards?: boolean,
+  ) => Promise<Address>;
   /** A sale pays out in ETH: the swap and the unwrap are one transaction, after an approval. */
   trade: (coin: Coin, side: "buy" | "sell", amount: string, minOut?: bigint) => Promise<string>;
   /**
@@ -79,6 +87,8 @@ type ChimiContext = {
   claimFees: (positions: LockedPosition[]) => Promise<{ hash: string; received: bigint }>;
   /** Sends the creator what has unlocked so far in their first-buy lock `id`. Answers with what was sent. */
   claimLock: (id: bigint) => Promise<{ hash: string; amount: bigint }>;
+  /** Pays this wallet its holder rewards from a coin launched with them (ChimiCoin.claimRewards). Answers with what was paid. */
+  claimRewards: (token: Address) => Promise<{ hash: string; amount: bigint }>;
   /**
    * Sends `wei` of ETH from Ethereum to the same address on GIWA through GIWA's own bridge (Bridge page). Moves the
    * wallet to Ethereum first, and refuses a wallet that is a smart contract there (the same address on GIWA might not be
@@ -329,7 +339,7 @@ export function ChimiProvider({ children }: { children: ReactNode }) {
   }
 
   const createCoin = useCallback(
-    async (name: string, symbol: string, firstBuy: string, burnOwnCoin = true, lock?: { cliff: number; vesting: number }) => {
+    async (name: string, symbol: string, firstBuy: string, burnOwnCoin = true, lock?: { cliff: number; vesting: number }, holderRewards = true) => {
       if (!deployment || !isDeployed(deployment)) throw new Error("Deploy the factory before launching a coin.");
       const locked = !!lock && lock.cliff + lock.vesting > 0;
       if (locked && !deployment.creatorLock) throw new Error("Locking a first buy isn't available yet.");
@@ -343,7 +353,13 @@ export function ChimiProvider({ children }: { children: ReactNode }) {
       });
       const value = fee + parseEther(firstBuy.trim() || "0");
       const base = { account: who, chain: giwaChain, address: deployment.factory, abi: factoryAbi, value } as const;
-      const hash = locked
+      // With holder rewards on the pad (ChimiPadV4), every launch goes through `launch`/`launchLocked`, which take both boxes.
+      const v4 = !!deployment.holderRewards;
+      const hash = v4 && locked
+        ? await client.writeContract({ ...base, functionName: "launchLocked", args: [name.trim(), symbol.trim(), burnOwnCoin, holderRewards, BigInt(lock!.cliff), BigInt(lock!.vesting)] })
+        : v4
+        ? await client.writeContract({ ...base, functionName: "launch", args: [name.trim(), symbol.trim(), burnOwnCoin, holderRewards] })
+        : locked
         ? await client.writeContract({ ...base, functionName: "createTokenWithEthLocked", args: [name.trim(), symbol.trim(), burnOwnCoin, BigInt(lock!.cliff), BigInt(lock!.vesting)] })
         : deployment.burner
         ? await client.writeContract({ ...base, functionName: "createTokenWithEth", args: [name.trim(), symbol.trim(), burnOwnCoin] })
@@ -580,6 +596,16 @@ export function ChimiProvider({ children }: { children: ReactNode }) {
     [deployment],
   );
 
+  const claimRewards = useCallback(async (token: Address) => {
+    const { who, client } = await ready();
+    const hash = await client.writeContract({ account: who, chain: giwaChain, address: token, abi: chimiCoinAbi, functionName: "claimRewards", args: [who] });
+    const receipt = await publicClient.waitForTransactionReceipt({ hash });
+    if (receipt.status !== "success") throw new Error("The claim failed on-chain, so nothing moved.");
+    const paid = parseEventLogs({ abi: chimiCoinAbi, logs: receipt.logs, eventName: "RewardsClaimed" });
+    return { hash, amount: paid[0]?.args.amount ?? 0n };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const bridgeToGiwa = useCallback(async (wei: bigint) => {
     const l1 = NETWORK.l1;
     if (!l1 || !l1Chain || !l1Client) throw new Error("Bridging isn't set up on this network.");
@@ -643,6 +669,7 @@ export function ChimiProvider({ children }: { children: ReactNode }) {
       refresh,
       createCoin,
       claimLock,
+      claimRewards,
       trade,
       quickBuy,
       unwrap,
@@ -651,7 +678,7 @@ export function ChimiProvider({ children }: { children: ReactNode }) {
       signMessage,
       tip,
     }),
-    [deployment, live, coins, loading, preview, note, account, connect, disconnect, ensureChain, refresh, createCoin, claimLock, trade, quickBuy, unwrap, claimFees, bridgeToGiwa, signMessage, tip],
+    [deployment, live, coins, loading, preview, note, account, connect, disconnect, ensureChain, refresh, createCoin, claimLock, claimRewards, trade, quickBuy, unwrap, claimFees, bridgeToGiwa, signMessage, tip],
   );
 
   return (

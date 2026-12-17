@@ -6,6 +6,9 @@
  * 1. Sweep the fees of every coin. Each lock pays the wallets written on it: on the 2% DEX the creator (WETH), the
  *    platform, the CHIMI burn (ETH) and, for a coin that burns itself, its own burner (WETH); on the first DEX, the
  *    creator's 70% and the platform's 30%.
+ * 1b. For every coin with holder rewards (contracts/src/ChimiHolderRewards.sol), pass on what its CoinRewards got from
+ *    the sweep: the holders' part into the coin as ETH (they claim it on the coin's page), and, for a coin that also
+ *    burns itself, the burn's part to its burner, which step 2b then spends. Fullest first, at most MAX_SHARES a run.
  * 2. Buy back and burn CHIMI with the flywheel's burn half, then with what the burner holds for CHIMI, each up to
  *    MAX_BURN a day, at no less than 98% of a dry run's price taken just before.
  * 2b. For every coin that burns itself, buy the coin with what its burner holds and burn it, on the same terms, the
@@ -19,7 +22,20 @@
 import { createPublicClient, createWalletClient, http, parseAbiItem, type Address, type Hex, type PublicClient } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import deploymentJson from "../../public/deployments.json";
-import { burnerAbi, coinBurnerAbi, dexesOf, erc20Abi, factoryAbi, flywheelAbi, giwaChain, lockerAbi, poolAbi, type Deployment } from "@/lib/chimi/chain";
+import {
+  burnerAbi,
+  coinBurnerAbi,
+  coinRewardsAbi,
+  dexesOf,
+  erc20Abi,
+  factoryAbi,
+  flywheelAbi,
+  giwaChain,
+  holderRewardsAbi,
+  lockerAbi,
+  poolAbi,
+  type Deployment,
+} from "@/lib/chimi/chain";
 import { BATCH, MIN_HOLD, averageBalances, batches, eligible, isContractCode, periodBounds, periodDate, periodOf, shareOut, type ChimiTransfer } from "@/lib/chimi/flywheel-rules";
 import { env } from "@/server/env";
 import { docStore, takeLock } from "@/server/store";
@@ -33,6 +49,10 @@ const MIN_BURN = 10n ** 14n;
 const MAX_BURN = 25n * 10n ** 16n;
 /** Coins bought back and burned per run, so the run stays inside the function's time limit. */
 const MAX_COIN_BURNS = 15;
+/** Below this a coin's holder rewards wait for another day (a share costs the keeper gas). */
+const MIN_SHARE = 10n ** 12n;
+/** Coins whose holder rewards are shared per run. */
+const MAX_SHARES = 25;
 /** The public RPC answers getLogs for at most ~10k blocks at a time. */
 const LOG_SPAN = 9_000n;
 const transferEvent = parseAbiItem("event Transfer(address indexed from, address indexed to, uint256 value)");
@@ -54,6 +74,8 @@ export type FlywheelReport = {
   chimiBurn?: { ethIn: string; chimiOut: string; tx?: string } | { skipped: string };
   /** Coins that burn themselves, bought back with their own burners. */
   coinBurns?: { coin: string; ethIn: string; out: string; tx?: string }[];
+  /** Coins with holder rewards: what went to their holders (ETH) and to their burner (WETH). */
+  shares?: { coin: string; toHolders: string; toBurner: string; tx?: string }[];
   payout?: { period: number; date: string; total: string; wallets: number; tx: string[] } | { skipped: string };
   errors: string[];
 };
@@ -114,6 +136,15 @@ export async function runFlywheel(opts: { dry?: boolean; nowMs?: number } = {}):
       report.errors.push(`sweep: ${message(e)}`);
     }
 
+    // 1b. Pass each coin's holder rewards on (and the burn's part of them, before step 2b spends it).
+    if (deployment.holderRewards) {
+      try {
+        report.shares = await shares(pub, send, deployment.holderRewards.address, account?.address ?? keeper, report.errors);
+      } catch (e) {
+        report.errors.push(`holder rewards: ${message(e)}`);
+      }
+    }
+
     // 2. Buy back and burn CHIMI with the flywheel's burn half.
     if (fw) {
       try {
@@ -172,6 +203,42 @@ export async function runFlywheel(opts: { dry?: boolean; nowMs?: number } = {}):
 }
 
 type Send = (req: Parameters<PublicClient["simulateContract"]>[0]) => Promise<string | undefined>;
+
+/** Shares out each coin's holder rewards that hold enough, fullest first. A coin that fails is noted and skipped. */
+async function shares(pub: PublicClient, send: Send, hub: Address, from: Address, errors: string[]): Promise<NonNullable<FlywheelReport["shares"]>> {
+  const count = (await pub.readContract({ address: hub, abi: holderRewardsAbi, functionName: "rewardCoinsLength" })) as bigint;
+  if (count === 0n) return [];
+  const coins = (await pub.multicall({
+    allowFailure: false,
+    contracts: Array.from({ length: Number(count) }, (_, i) => ({ address: hub, abi: holderRewardsAbi, functionName: "rewardCoins", args: [BigInt(i)] }) as const),
+  })) as Address[];
+  const rewards = (await pub.multicall({
+    allowFailure: false,
+    contracts: coins.map((c) => ({ address: hub, abi: holderRewardsAbi, functionName: "rewardsOf", args: [c] }) as const),
+  })) as Address[];
+  const pending = (await pub.multicall({
+    allowFailure: false,
+    contracts: rewards.map((r) => ({ address: r, abi: coinRewardsAbi, functionName: "pending" }) as const),
+  })) as bigint[];
+  const due = coins
+    .map((coin, i) => ({ coin, rewards: rewards[i]!, pending: pending[i]! }))
+    .filter((c) => c.pending >= MIN_SHARE)
+    .sort((a, b) => (a.pending === b.pending ? 0 : a.pending > b.pending ? -1 : 1))
+    .slice(0, MAX_SHARES);
+
+  const done: NonNullable<FlywheelReport["shares"]> = [];
+  for (const { coin, rewards: r } of due) {
+    try {
+      const { result } = await pub.simulateContract({ address: r, abi: coinRewardsAbi, functionName: "share", account: from });
+      const [toHolders, toBurner] = result as readonly [bigint, bigint];
+      const tx = await send({ address: r, abi: coinRewardsAbi, functionName: "share" });
+      done.push({ coin, toHolders: toHolders.toString(), toBurner: toBurner.toString(), tx });
+    } catch (e) {
+      errors.push(`share ${coin}: ${message(e)}`);
+    }
+  }
+  return done;
+}
 
 /** Buys back and burns each coin whose burner holds enough, fullest first. A coin that fails is noted and skipped. */
 async function coinBurns(pub: PublicClient, send: Send, burner: Address, from: Address, errors: string[]): Promise<NonNullable<FlywheelReport["coinBurns"]>> {

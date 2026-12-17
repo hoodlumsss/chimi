@@ -502,6 +502,7 @@ contract InstantErc20QuoteFactory is Ownable, ReentrancyGuard {
     function _initCode(string calldata name, string calldata symbol, address /* creator */)
         internal
         view
+        virtual
         returns (bytes memory)
     {
         // Plain 18dp LaunchToken18 — DYOR-style, no anti-snipe args.

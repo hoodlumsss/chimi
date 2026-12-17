@@ -4,7 +4,7 @@ import { useTabTitle } from "@/lib/chimi/tab-title";
 import type { Address } from "viem";
 import bundledDeployment from "../../public/deployments.json";
 import { giwaChain, launchDex, type Deployment } from "@/lib/chimi/chain";
-import { bpsLabel, hasFeeChoice, splitFor, type FeeSplit } from "@/lib/chimi/fee-split";
+import { bpsLabel, hasFeeChoice, hasHolderRewards, splitFor, type FeeSplit } from "@/lib/chimi/fee-split";
 import { DOJANG_URL } from "@/lib/chimi/identity";
 import { feeLabel, shortAddr } from "@/lib/chimi/market";
 import { DAILY_POOL, LEAD_SHARE, LEAGUES } from "@/lib/chimi/points-rules";
@@ -33,6 +33,7 @@ const SECTIONS: [id: string, title: string][] = [
   ["trade", "Trading"],
   ["fees", "Fees"],
   ["burns", "Burns"],
+  ["holder-rewards", "Rewards to holders"],
   ["creators", "Creator rewards"],
   ["streams", "Live streams"],
   ["points", "Points and leagues"],
@@ -44,6 +45,9 @@ const SECTIONS: [id: string, title: string][] = [
   ["risks", "Risks"],
 ];
 
+/** The sections on this deployment's page: "Rewards to holders" only once the pad offers it. */
+const sectionsFor = (d: Deployment | null | undefined) => SECTIONS.filter(([id]) => id !== "holder-rewards" || (!!d && hasHolderRewards(d)));
+
 function Docs() {
   // The deployment the app fetches at runtime, or until it has come (and on the server, so the page is sent whole) the
   // copy bundled with this build: the same file.
@@ -52,7 +56,23 @@ function Docs() {
   const now: FeeSplit | null = deployment ? splitFor(deployment) : null;
   // With the fee choice a creator picks one of two splits at launch: burning their coin (the default) or not.
   const choice = !!deployment && hasFeeChoice(deployment);
-  const plain: FeeSplit | null = deployment && choice ? splitFor(deployment, false) : null;
+  const plain: FeeSplit | null = deployment && choice ? splitFor(deployment, false, false) : null;
+  // With holder rewards (ChimiPadV4) there are two boxes, so four splits; both boxes are the default.
+  const rewards = !!deployment && hasHolderRewards(deployment);
+  const splits: [string, FeeSplit][] =
+    deployment && rewards
+      ? [
+          ["Both boxes (the default)", splitFor(deployment, true, true)],
+          ["Rewards to holders only", splitFor(deployment, false, true)],
+          ["Burn only", splitFor(deployment, true, false)],
+          ["Neither", splitFor(deployment, false, false)],
+        ]
+      : deployment && choice && now && plain
+        ? [
+            ["Burns itself (the default)", now],
+            ["Doesn't burn itself", plain],
+          ]
+        : [];
   const flywheel = !!deployment?.flywheel;
   const dex = deployment ? launchDex(deployment) : null;
   const fee = now ? feeLabel(now.fee) : "";
@@ -67,7 +87,7 @@ function Docs() {
 
       {/* A phone gets the sections as a row of chips that scrolls sideways. */}
       <nav aria-label="Sections" className="docs-chips mt-6 lg:hidden">
-        {SECTIONS.map(([id, title]) => (
+        {sectionsFor(deployment).map(([id, title]) => (
           <a key={id} href={`#${id}`} className={`chip h-8 shrink-0 px-3 text-[13px] ${active === id ? "text-fg" : "text-muted"}`} aria-current={active === id ? "true" : undefined}>
             {title}
           </a>
@@ -77,7 +97,7 @@ function Docs() {
       <div className="mt-6 grid grid-cols-1 gap-8 lg:mt-10 lg:grid-cols-[210px_minmax(0,1fr)]">
         <nav aria-label="Sections" className="hidden lg:block">
           <ul className="sticky top-24 grid gap-0.5">
-            {SECTIONS.map(([id, title]) => (
+            {sectionsFor(deployment).map(([id, title]) => (
               <li key={id}>
                 <a href={`#${id}`} aria-current={active === id ? "true" : undefined} className="docs-toc">
                   {title}
@@ -192,26 +212,22 @@ function Docs() {
                       <th>The coin</th>
                       <th>Creator</th>
                       <th>Platform</th>
+                      {rewards ? <th>Holders</th> : null}
                       <th>Coin burn</th>
                       <th>CHIMI burn</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {[
-                      ["Burns itself (the default)", now],
-                      ["Doesn't burn itself", plain],
-                    ].map(([label, split]) => {
-                      const sp = split as FeeSplit;
-                      return (
-                        <tr key={label as string}>
-                          <td>{label as string}</td>
-                          <td className="num">{bpsLabel(sp.creatorBps)}</td>
-                          <td className="num">{bpsLabel(sp.platformBps)}</td>
-                          <td className="num">{sp.ownBurnBps ? bpsLabel(sp.ownBurnBps) : "—"}</td>
-                          <td className="num">{bpsLabel(sp.chimiBurnBps)}</td>
-                        </tr>
-                      );
-                    })}
+                    {splits.map(([label, sp]) => (
+                      <tr key={label}>
+                        <td>{label}</td>
+                        <td className="num">{bpsLabel(sp.creatorBps)}</td>
+                        <td className="num">{bpsLabel(sp.platformBps)}</td>
+                        {rewards ? <td className="num">{sp.coinHoldersBps ? bpsLabel(sp.coinHoldersBps) : "—"}</td> : null}
+                        <td className="num">{sp.ownBurnBps ? bpsLabel(sp.ownBurnBps) : "—"}</td>
+                        <td className="num">{bpsLabel(sp.chimiBurnBps)}</td>
+                      </tr>
+                    ))}
                   </tbody>
                 </table>
               </div>
@@ -306,13 +322,51 @@ function Docs() {
             )}
           </Section>
 
+          {rewards ? (
+          <Section id="holder-rewards" title="Rewards to holders">
+              <>
+                <P>
+                  A creator can tick "Rewards to holders" at launch. Then 10% of the coin's ETH fees is shared among everyone holding it, by how much they hold,
+                  paid in ETH. Unticked, that 10% goes to the creator. Like every choice at launch, it can't be changed later.
+                </P>
+                <List
+                  items={[
+                    <>
+                      Once a day, after the 00:10 sweep in Seoul, the coin's rewards contract passes the day's share into the coin. Your part of each share follows
+                      the coins you hold at that moment: coins bought after a share don't earn from it, and coins you sell keep what they had already earned.
+                    </>,
+                    <>Claim on the coin's page whenever you like. Your rewards wait in the coin until you do; claiming pays ETH straight to your wallet.</>,
+                    <>
+                      The pool (which holds the unsold supply), the locker, the burn address and the creator lock never earn. A creator's locked first buy starts
+                      earning once it's claimed out of the lock.
+                    </>,
+                    <>
+                      With both boxes ticked the coin's leg carries 20%: half goes to its holders, half to its burner. Nobody can send the money anywhere else; the
+                      rewards contracts have no owner.
+                    </>,
+                    <>Only coins launched with the box get holder rewards. Coins launched before keep the split they launched with.</>,
+                  ]}
+                />
+              </>
+          </Section>
+          ) : null}
+
           <Section id="creators" title="Creator rewards">
             <List
               items={[
                 choice && now && plain ? (
                   <>
-                    The wallet that launches a coin earns {bpsLabel(now.creatorBps)} of the ETH side of every fee its pool takes, or {bpsLabel(plain.creatorBps)} if it
-                    unticked the coin burn at launch, for as long as the coin trades.
+                    {rewards ? (
+                      <>
+                        The wallet that launches a coin earns {bpsLabel(now.creatorBps)} of the ETH side of every fee its pool takes with both launch boxes ticked,
+                        and 10% more for each box it leaves unticked (up to {bpsLabel(plain.creatorBps)}), for as long as the coin trades.
+                      </>
+                    ) : (
+                      <>
+                        The wallet that launches a coin earns {bpsLabel(now.creatorBps)} of the ETH side of every fee its pool takes, or {bpsLabel(plain.creatorBps)} if
+                        it unticked the coin burn at launch, for as long as the coin trades.
+                      </>
+                    )}
                   </>
                 ) : (
                   <>The wallet that launches a coin earns {now ? bpsLabel(now.creatorBps) : "its share"} of the ETH side of every fee its pool takes, for as long as the coin trades.</>
@@ -476,6 +530,12 @@ function Docs() {
                     <p className="th uppercase">CHIMI</p>
                     <AddressRow label="CHIMI" address={deployment.flywheel.chimi} />
                     <AddressRow label="Flywheel" address={deployment.flywheel.address} />
+                  </div>
+                ) : null}
+                {deployment.holderRewards ? (
+                  <div className="mt-2 grid gap-1.5">
+                    <p className="th uppercase">Holder rewards</p>
+                    <AddressRow label="Holder rewards (each coin's rewards contract)" address={deployment.holderRewards.address} />
                   </div>
                 ) : null}
                 {deployment.tips ? (

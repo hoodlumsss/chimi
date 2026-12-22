@@ -3,7 +3,7 @@ import { useMemo, useState } from "react";
 import { DOJANG_URL } from "@/lib/chimi/identity";
 import { MAX_MEMBERS, REQUEST_DAYS, SEALS, checkMotto, currentStint, lockedUntil, requestOf, requestsFor, scoreHouses } from "@/lib/chimi/house-rules";
 import { dayLabel } from "@/lib/chimi/points-rules";
-import { fmtPoints, useHouseAction, useHouses, useMyProfile, usePoints, useProfiles } from "@/lib/chimi/rewards";
+import { fmtPoints, useEndedRequest, useHouseAction, useHouses, useMyProfile, usePoints, useProfiles } from "@/lib/chimi/rewards";
 import { useChimi } from "@/components/chimi/provider";
 import { EditSealDialog, NewMembersDialog } from "@/components/chimi/found-house";
 import { HouseSeal } from "@/components/chimi/house-seal";
@@ -37,6 +37,7 @@ function HousePage() {
   const { data: houses, loading } = useHouses();
   const { data: points } = usePoints();
   const { profile: myProfile } = useMyProfile();
+  const endedRequest = useEndedRequest();
   const action = useHouseAction();
   const [editing, setEditing] = useState<"seal" | "motto" | "members" | null>(null);
   const [confirm, setConfirm] = useState<string | null>(null); // "leave" or a wallet to remove
@@ -82,7 +83,7 @@ function HousePage() {
   const lock = me ? lockedUntil(houses.state, me, Date.now()) : 0;
   const lastHouse = me ? houses.state.stints.filter((s) => s.wallet === me).sort((a, b) => b.from - a.from)[0]?.tag : undefined;
   const lockedOut = !member && lock > 0 && lastHouse !== tag;
-  const noDojang = myProfile?.verified === false;
+  const noDojang = myProfile?.verified === false && !myProfile.unknown;
   const headProfile = profiles[house.head];
   const myRequest = me ? requestOf(houses.state, me, Date.now()) : undefined;
   const asked = myRequest?.tag === tag;
@@ -211,6 +212,11 @@ function HousePage() {
                     </>
                   ) : (
                     <>
+                      {endedRequest === tag ? (
+                        <p className="mb-2 text-sm text-fg" aria-live="polite">
+                          Your request to join [{tag}] is no longer waiting.
+                        </p>
+                      ) : null}
                       <button
                         type="button"
                         disabled={!!action.pending || full || lockedOut || noDojang}

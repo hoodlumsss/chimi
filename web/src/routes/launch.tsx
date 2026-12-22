@@ -10,10 +10,12 @@ import { CLIFF_PRESETS, DAY, VEST_PRESETS, describePlan, planProblem } from "@/l
 import { feeLabel, fmt, short } from "@/lib/chimi/market";
 import { saveTokenMeta, shrinkImage } from "@/lib/chimi/meta";
 import { publishTokenProfile, refreshTokenProfiles } from "@/lib/chimi/token-image";
+import { NotConfirmed } from "@/lib/chimi/tx";
 import { IconCheck, IconClose, IconImage, IconLock, IconPlus, IconTelegram, IconX } from "@/components/chimi/icons";
 import { useChimi } from "@/components/chimi/provider";
 import { LaunchMoment } from "@/components/chimi/launch-moment";
 import { TokenArt } from "@/components/chimi/token-logo";
+import { SentNote, toastSent } from "@/components/chimi/trade-done";
 import { Note, PageHead } from "@/components/chimi/ui";
 import { NETWORK } from "@/lib/chimi/network";
 import { pageMeta } from "@/lib/chimi/share-rules";
@@ -70,7 +72,7 @@ function LaunchPage() {
   const [fee, setFee] = useState<bigint>();
   const [virtualQuote, setVirtualQuote] = useState<bigint>();
   const [tried, setTried] = useState(false);
-  const [note, setNote] = useState("");
+  const [note, setNote] = useState<ReactNode>("");
   const [kind, setKind] = useState<"" | "bad" | "good">("");
   const [busy, setBusy] = useState(false);
 
@@ -178,8 +180,13 @@ function LaunchPage() {
         telegram: telegram.trim(),
         website: website.trim(),
       };
-      saveTokenMeta(token, profile);
-      refreshTokenProfiles();
+      // The coin is out. From here on nothing may read as a failed launch, or a second press would make a second coin.
+      try {
+        saveTokenMeta(token, profile);
+        refreshTokenProfiles();
+      } catch {
+        /* no room or no storage in this browser: the picture is still shared below */
+      }
       if (image || profile.description || profile.twitter || profile.telegram || profile.website) {
         // Share the picture with every visitor, not just this browser. A failure here never
         // blocks the launch; the creator can publish later from the coin page.
@@ -196,8 +203,19 @@ function LaunchPage() {
       // The seal goes on (launch-moment.tsx), then the coin's page.
       setLaunched({ token, symbol: symbol.trim(), name: name.trim(), image });
     } catch (err) {
-      setKind("bad");
-      setNote(short(err));
+      if (err instanceof NotConfirmed) {
+        // It may still go through. Without a name and ticker a second press can't launch the coin twice.
+        setKind("");
+        setNote(<SentNote hash={err.hash} />);
+        toastSent(err.hash);
+        setTried(false);
+        setName("");
+        setSymbol("");
+        setDevBuy("");
+      } else {
+        setKind("bad");
+        setNote(short(err));
+      }
     } finally {
       setBusy(false);
     }
@@ -420,8 +438,8 @@ function LaunchPage() {
                   title={`Burn ${coinName} with 10% of its fees`}
                   body={
                     rewardsOffered
-                      ? `Every day, 10% of the ETH your pool earns buys ${coinName} back and burns it, taking it out of the supply for good. Unticked, that 10% is yours.`
-                      : `Every day, 10% of the ETH your pool earns buys ${coinName} back and burns it, taking it out of the supply for good. Your share is 70% instead of 80%.`
+                      ? `10% of the ETH your pool earns buys ${coinName} back a little at a time and burns it, taking it out of the supply for good. Unticked, that 10% is yours.`
+                      : `10% of the ETH your pool earns buys ${coinName} back a little at a time and burns it, taking it out of the supply for good. Your share is 70% instead of 80%.`
                   }
                 />
                 {rewardsOffered ? (

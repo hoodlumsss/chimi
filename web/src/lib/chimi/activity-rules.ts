@@ -7,11 +7,17 @@
 /** A pause this long between two trades starts a new line, so the list keeps the day's rhythm. */
 export const RUN_GAP_S = 60 * 60;
 
-/** One buy or sale. Times are unix seconds. */
-export type ActivityTrade = { key: string; time: number; wallet: string; buy: boolean; eth: number; tokens: number; tx: string };
+/**
+ * One buy or sale. Times are unix seconds. `received`: someone else sent this buy and had the coins paid to `wallet`
+ * (sale-rules.ts).
+ */
+export type ActivityTrade = { key: string; time: number; wallet: string; buy: boolean; eth: number; tokens: number; tx: string; received?: true };
 
-/** A stretch of trades with no comment thread in between. `trades` is newest first; `wallets` biggest spender first. */
-export type TradeRun = { key: string; time: number; since: number; trades: ActivityTrade[]; wallets: string[]; buys: number; sells: number; eth: number };
+/**
+ * A stretch of trades with no comment thread in between. `trades` is newest first; `wallets` biggest spender first.
+ * Received buys are counted apart: `wallets` and `eth` leave them out, unless there is nothing else in the run.
+ */
+export type TradeRun = { key: string; time: number; since: number; trades: ActivityTrade[]; wallets: string[]; buys: number; sells: number; received: number; eth: number };
 
 export type Activity<T> = { kind: "thread"; time: number; thread: T } | ({ kind: "trades" } & TradeRun);
 
@@ -32,7 +38,9 @@ export function timelineOf<T>(threads: readonly { time: number; thread: T }[], t
   const close = () => {
     if (run.length === 0) return;
     const spent = new Map<string, number>();
-    for (const t of run) spent.set(t.wallet.toLowerCase(), (spent.get(t.wallet.toLowerCase()) ?? 0) + t.eth);
+    const own = run.filter((t) => !t.received);
+    const told = own.length > 0 ? own : run;
+    for (const t of told) spent.set(t.wallet.toLowerCase(), (spent.get(t.wallet.toLowerCase()) ?? 0) + t.eth);
     const oldest = run[run.length - 1]!;
     out.push({
       kind: "trades",
@@ -42,9 +50,10 @@ export function timelineOf<T>(threads: readonly { time: number; thread: T }[], t
       since: oldest.time,
       trades: run,
       wallets: [...spent.entries()].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).map(([wallet]) => wallet),
-      buys: run.filter((t) => t.buy).length,
-      sells: run.filter((t) => !t.buy).length,
-      eth: run.reduce((sum, t) => sum + t.eth, 0),
+      buys: own.filter((t) => t.buy).length,
+      sells: own.filter((t) => !t.buy).length,
+      received: run.length - own.length,
+      eth: told.reduce((sum, t) => sum + t.eth, 0),
     });
     run = [];
   };

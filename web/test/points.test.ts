@@ -2,15 +2,21 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  CLOSE_WAIT_MS,
+  MIN_TRADE_ETH,
   closable,
   closeDays,
   dayEndMs,
   emptyBook,
+  keepProfiles,
   kstDay,
   leagueOf,
   sameSettings,
   score,
   summarize,
+  trimBook,
+  unanswered,
+  type PointsFile,
   type PointsSettings,
 } from "../src/lib/chimi/points-rules.ts";
 
@@ -61,7 +67,7 @@ test("wallets without a Dojang are left out, and the rest share the whole pool",
   closeDays(at(b, "2026-10-25T00:00:00Z"), dojang);
   const [day] = b.days;
   assert.equal(day!.points[N], undefined);
-  assert.deepEqual(day!.unverified, [N]);
+  assert.equal(JSON.stringify(day).includes(N), false, "an address that earned nothing isn't kept");
   // A 1, C 0.1 + 0.9 (the creator still earns from an unverified trader's volume)
   assert.ok(Math.abs(day!.points[A]! - 50_000) < 1e-6);
   assert.ok(Math.abs(day!.points[C]! - 50_000) < 1e-6);
@@ -209,5 +215,144 @@ test("a lead only pays a wallet with a Dojang, like every other point", () => {
   close(weights(b)[N]!, 1.1);
   closeDays(at(b, "2026-10-24T15:00:00Z"), dojang);
   assert.equal(b.days[0]!.points[N], undefined);
-  assert.ok(b.days[0]!.unverified.includes(N));
+});
+
+test("dust and coins bought by someone else count nowhere and leave no address behind", () => {
+  const b = book();
+  const f = follows({ [B]: [A], [A]: [N] });
+  score(b, { wallet: N, creator: C, eth: MIN_TRADE_ETH * 0.99, ts: ts("2026-10-24T01:00:00Z"), token: COIN, buy: true }, f);
+  score(b, { wallet: A, creator: C, eth: 5, ts: ts("2026-10-24T01:10:00Z"), token: COIN, buy: true, received: true }, f);
+  assert.equal(b.open.length, 0);
+  assert.deepEqual(b.buys ?? {}, {}, "neither can lead anyone");
+  assert.equal(score(b, { wallet: B, creator: C, eth: 1, ts: ts("2026-10-24T02:00:00Z"), token: COIN, buy: true }, f), undefined, "B follows A, but A only received coins");
+  assert.equal(score(b, { wallet: A, creator: C, eth: 1, ts: ts("2026-10-24T03:00:00Z"), token: COIN, buy: true, received: true }, follows({ [A]: [B] })), undefined, "and receiving coins follows nobody");
+  assert.deepEqual(Object.keys(weights(b)).sort(), [B, C].sort());
+  assert.equal(b.led, undefined);
+  score(b, { wallet: A, creator: C, eth: MIN_TRADE_ETH, ts: ts("2026-10-24T04:00:00Z") });
+  close(weights(b)[A]!, MIN_TRADE_ETH);
+});
+
+const HOUR = 3_600_000;
+const twoTraders = () => {
+  const b = book();
+  score(b, { wallet: A, creator: C, eth: 1, ts: ts("2026-10-24T01:00:00Z") });
+  score(b, { wallet: B, creator: C, eth: 1, ts: ts("2026-10-24T02:00:00Z") });
+  return at(b, "2026-10-24T15:00:00Z") as PointsFile;
+};
+
+test("a day stays open while the chain hasn't answered about a wallet in it, and closes right once it has", () => {
+  const b = twoTraders();
+  const t0 = 1_800_000_000_000;
+  assert.deepEqual(unanswered(b, b.open[0]!).sort(), [A, B, C].sort(), "everyone is asked about at first");
+  keepProfiles(b, { [A]: { name: null, verified: true, at: t0 + 5 }, [C]: { name: null, verified: true, at: t0 + 5 }, [B]: { name: null, verified: false, unknown: true, at: t0 + 5 } });
+  closeDays(b, (w) => (w === B ? undefined : true), t0);
+  assert.equal(b.days.length, 0);
+  assert.equal(b.open[0]!.held, t0);
+  assert.deepEqual(unanswered(b, b.open[0]!), [B], "the next try only asks about the one that is missing");
+  // A new day's trades still go in meanwhile.
+  score(b, { wallet: A, creator: C, eth: 2, ts: ts("2026-10-24T16:00:00Z") });
+  assert.equal(b.open.length, 2);
+  closeDays(b, () => true, t0 + HOUR);
+  assert.deepEqual(b.days.map((d) => d.day), ["2026-10-24"]);
+  assert.ok(Math.abs(b.days[0]!.points[B]! - 100_000 / 2.2) < 1e-6, "B has its share");
+  assert.equal(b.open.length, 1);
+});
+
+test("a day isn't held for ever: after the wait the last known Dojang decides", () => {
+  const t0 = 1_800_000_000_000;
+  const never = () => undefined;
+  for (const known of [true, false, undefined]) {
+    const b = twoTraders();
+    keepProfiles(b, { [A]: { name: null, verified: true, at: t0 - HOUR } });
+    if (known !== undefined) keepProfiles(b, { [B]: { name: null, verified: known, at: t0 - HOUR } });
+    closeDays(b, never, t0);
+    closeDays(b, never, t0 + CLOSE_WAIT_MS - 1);
+    assert.equal(b.days.length, 0, "not a moment early, and the wait doesn't start again");
+    closeDays(b, never, t0 + CLOSE_WAIT_MS);
+    assert.equal(b.days.length, 1);
+    assert.equal(b.days[0]!.points[B] !== undefined, known === true);
+    assert.ok(b.days[0]!.points[A]! > 0);
+  }
+});
+
+test("one held day doesn't keep another from closing", () => {
+  const b = twoTraders();
+  score(b, { wallet: A, creator: C, eth: 1, ts: ts("2026-10-24T16:00:00Z") });
+  at(b, "2026-10-25T15:00:00Z");
+  closeDays(b, (w) => (w === B ? undefined : true), 1_800_000_000_000);
+  assert.deepEqual(b.days.map((d) => d.day), ["2026-10-25"]);
+  assert.deepEqual(b.open.map((d) => d.day), ["2026-10-24"]);
+  closeDays(b, () => true, 1_800_000_000_000 + HOUR);
+  assert.deepEqual(b.days.map((d) => d.day), ["2026-10-24", "2026-10-25"], "closed days stay in order");
+});
+
+test("a refused read keeps the old name and Dojang, and says nothing about a wallet never seen", () => {
+  const b = book() as PointsFile;
+  keepProfiles(b, { [A]: { name: "han.up.id", verified: true, at: 1 }, [B]: { name: "min.up.id", verified: true, at: 1 } });
+  keepProfiles(b, {
+    [A]: { name: null, verified: false, at: 9, unknown: true, nameUnknown: true },
+    [B]: { name: null, verified: false, at: 9, nameUnknown: true },
+    [C]: { name: "new.up.id", verified: false, at: 9, unknown: true },
+    [N]: { name: null, verified: true, at: 9, nameUnknown: true },
+  });
+  assert.deepEqual(b.profiles, {
+    [A]: { name: "han.up.id", verified: true, at: 1 }, // still due for another try
+    [B]: { name: "min.up.id", verified: false, at: 9 }, // the Dojang was answered: it's gone
+    [N]: { name: null, verified: true, at: 9 },
+  });
+});
+
+test("the book forgets profiles no board shows and buys that can't lead any more", () => {
+  const b = book() as PointsFile;
+  score(b, { wallet: A, creator: C, eth: 1, ts: ts("2026-10-24T01:00:00Z"), token: COIN, buy: true });
+  score(b, { wallet: N, creator: C, eth: 1, ts: ts("2026-10-24T02:00:00Z"), token: COIN, buy: true });
+  keepProfiles(b, Object.fromEntries([A, B, C, N].map((w) => [w, { name: null, verified: w !== N, at: 1 }])));
+  trimBook(b);
+  assert.deepEqual(Object.keys(b.profiles).sort(), [A, C, N].sort(), "B is on no board; N traded today");
+  at(b, "2026-10-25T01:30:00Z");
+  closeDays(b, dojang);
+  trimBook(b);
+  assert.deepEqual(Object.keys(b.profiles).sort(), [A, C].sort());
+  assert.deepEqual(b.buys![COIN]!.map((x) => x.w), [N], "A's buy is more than a day old");
+  at(b, "2026-10-26T01:30:00Z");
+  trimBook(b);
+  assert.deepEqual(b.buys, {});
+});
+
+test("a book saved before any of this loads, and its closed days stay as they were", () => {
+  const old = JSON.parse(
+    JSON.stringify({
+      ...emptyBook(settings, 10, ts("2026-10-25T15:00:00Z")),
+      days: [{ day: "2026-10-24", points: { [A]: 60_000, [C]: 40_000 }, volume: 3, unverified: [N, B] }],
+      open: [{ day: "2026-10-25", weights: { [B]: 1, [N]: 0.0001 }, volume: 1.0001 }],
+      profiles: { [A]: { name: null, verified: true, at: 1 }, [N]: { name: null, verified: false, at: 1 }, [B]: { name: null, verified: true, at: 1 } },
+    }),
+  ) as PointsFile;
+  const day = structuredClone(old.days[0]);
+  assert.equal(sameSettings(old, settings), true);
+  closeDays(old, dojang);
+  trimBook(old);
+  assert.deepEqual(old.days[0], day);
+  assert.deepEqual(old.days[1], { day: "2026-10-25", points: { [B]: 100_000 }, volume: 1.0001, unverified: [] });
+  assert.deepEqual(Object.keys(old.profiles).sort(), [A, B].sort());
+  assert.equal(summarize(old).season[0]!.wallet, B);
+});
+
+test("a closed day still has the list that pages opened before a deploy read without a guard", () => {
+  const b = book();
+  score(b, { wallet: A, creator: C, eth: 1, ts: ts("2026-10-24T01:00:00Z") });
+  score(b, { wallet: N, creator: C, eth: 1, ts: ts("2026-10-24T01:00:00Z") });
+  closeDays(at(b, "2026-10-24T15:00:00Z"), dojang);
+  assert.deepEqual(b.days.map((d) => d.unverified), [[]]);
+});
+
+test("a day that is over but held open is not shown as today", () => {
+  const b = book();
+  score(b, { wallet: A, creator: C, eth: 1, ts: ts("2026-10-24T01:00:00Z") });
+  b.profiles[A] = { name: null, verified: true, at: 0 };
+  assert.equal(summarize(b).live?.day, "2026-10-24");
+  b.open[0]!.held = 1;
+  assert.equal(summarize(b).live, null, "nobody has traded since midnight");
+  score(b, { wallet: A, creator: C, eth: 1, ts: ts("2026-10-24T16:00:00Z") });
+  assert.equal(summarize(b).live?.day, "2026-10-25");
 });

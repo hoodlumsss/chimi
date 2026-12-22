@@ -328,7 +328,7 @@ export function Shell({ children }: { children: ReactNode }) {
 }
 
 /** Chimi's own X account. */
-const CHIMI_X = "https://x.com/chimi_giwa";
+export const CHIMI_X = "https://x.com/chimi_giwa";
 
 function Footer() {
   const { deployment } = useChimi();

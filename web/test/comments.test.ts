@@ -2,6 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  DOJANG_UNREAD,
   MAX_KEPT,
   MAX_LENGTH,
   MAX_LIKES,
@@ -15,14 +16,18 @@ import {
   cleanText,
   commentMessage,
   emptyComments,
+  isSignedTime,
   likePassMessage,
   likesOf,
   pageOf,
+  recentOf,
   removeComment,
   stance,
   threadsOf,
   type CommentsDoc,
 } from "../src/lib/chimi/comment-rules.ts";
+
+const ON = { site: "www.chimi.club", network: "GIWA Sepolia", chainId: 91342 };
 
 const COIN = "0xC0ffee0000000000000000000000000000000001";
 const A = "0x00000000000000000000000000000000000000a1";
@@ -120,12 +125,12 @@ test("only the latest comments are kept, and the old document is never changed",
 
 test("the signed message carries the coin, the cleaned text, the wallet and the time", () => {
   assert.equal(
-    commentMessage({ type: "post", text: "  gm  " }, COIN, A, T0),
-    `Chimi comments: say on ${COIN.toLowerCase()}:\ngm\n\nWallet: ${A}\nTime: 2026-11-10T12:00:00.000Z`,
+    commentMessage({ type: "post", text: "  gm  " }, COIN, A, T0, ON),
+    `Chimi comments: say on ${COIN.toLowerCase()}:\ngm\n\nSite: www.chimi.club\nNetwork: GIWA Sepolia (91342)\nWallet: ${A}\nTime: 2026-11-10T12:00:00.000Z`,
   );
-  assert.match(commentMessage({ type: "delete", id: "abc-123" }, COIN, A, T0), /^Chimi comments: delete my comment abc-123 on 0xc0ffee/);
+  assert.match(commentMessage({ type: "delete", id: "abc-123" }, COIN, A, T0, ON), /^Chimi comments: delete my comment abc-123 on 0xc0ffee/);
   // The same words on another coin sign differently, so a signature can't be carried over.
-  assert.notEqual(commentMessage({ type: "post", text: "gm" }, COIN, A, T0), commentMessage({ type: "post", text: "gm" }, B, A, T0));
+  assert.notEqual(commentMessage({ type: "post", text: "gm" }, COIN, A, T0, ON), commentMessage({ type: "post", text: "gm" }, B, A, T0, ON));
 });
 
 test("a commenter's position is said in a few words", () => {
@@ -240,13 +245,13 @@ test("likes go when their comment goes, and a comment holds only so many", () =>
 test("an answer is signed for with the comment it answers, and a like pass names what it allows", () => {
   const { root } = thread();
   assert.equal(
-    commentMessage({ type: "post", text: " yes ", replyTo: root.id }, COIN, B, T0),
-    `Chimi comments: reply to ${root.id} on ${COIN.toLowerCase()}:\nyes\n\nWallet: ${B}\nTime: 2026-11-10T12:00:00.000Z`,
+    commentMessage({ type: "post", text: " yes ", replyTo: root.id }, COIN, B, T0, ON),
+    `Chimi comments: reply to ${root.id} on ${COIN.toLowerCase()}:\nyes\n\nSite: www.chimi.club\nNetwork: GIWA Sepolia (91342)\nWallet: ${B}\nTime: 2026-11-10T12:00:00.000Z`,
   );
   // The same words signed as a top-level comment can't be passed off as an answer, or the other way round.
-  assert.notEqual(commentMessage({ type: "post", text: "yes", replyTo: root.id }, COIN, B, T0), commentMessage({ type: "post", text: "yes" }, COIN, B, T0));
+  assert.notEqual(commentMessage({ type: "post", text: "yes", replyTo: root.id }, COIN, B, T0, ON), commentMessage({ type: "post", text: "yes" }, COIN, B, T0, ON));
   const until = T0 + PASS_TTL_MS;
-  const pass = likePassMessage(A.toUpperCase().replace("0X", "0x"), until);
+  const pass = likePassMessage(A.toUpperCase().replace("0X", "0x"), until, ON);
   assert.match(pass, /^Chimi likes: let this browser like and unlike comments as me until 2026-11-17T12:00:00.000Z/);
   assert.match(pass, /can't post, follow, trade or move anything/);
   assert.ok(pass.endsWith(`Wallet: ${A}`));
@@ -254,4 +259,61 @@ test("an answer is signed for with the comment it answers, and a like pass names
   assert.match(checkPass(until, until)!, /run out/);
   assert.match(checkPass(T0 + PASS_TTL_MS * 3, T0)!, /too long/);
   assert.match(checkPass(Number.NaN, T0)!, /run out/);
+});
+
+test("a Dojang that couldn't be read is not a missing one", () => {
+  const { d, root } = thread();
+  const unread = { verified: false, unknown: true };
+  assert.equal(refused(applyComment(d, B, { type: "post", text: "gm" }, T0 + 60_000, unread), 503), DOJANG_UNREAD);
+  assert.equal(refused(applyComment(d, B, { type: "like", id: root.id }, T0 + 60_000, unread), 503), DOJANG_UNREAD);
+  // Deleting and taking a like back never needed one.
+  const liked = ok(applyComment(d, B, { type: "like", id: root.id }, T0 + 60_000, yes));
+  ok(applyComment(liked, B, { type: "unlike", id: root.id }, T0 + 60_000, unread));
+  ok(applyComment(d, A, { type: "delete", id: root.id }, T0 + 60_000, unread));
+});
+
+test("an action that changes nothing hands back the same document, so nothing is written", () => {
+  const { d, root } = thread();
+  const same = (out: ReturnType<typeof applyComment>, doc: CommentsDoc) => {
+    assert.equal(ok(out), doc);
+    assert.ok("doc" in out && out.effect === undefined);
+  };
+  same(applyComment(d, B, { type: "unlike", id: root.id }, T0 + 9_000, no), d);
+  for (const id of ["gone", "constructor", "__proto__"]) same(applyComment(d, B, { type: "unlike", id }, T0 + 9_000, no), d);
+  const liked = ok(applyComment(d, B, { type: "like", id: root.id }, T0 + 9_000, yes));
+  same(applyComment(liked, B, { type: "like", id: root.id }, T0 + 9_500, yes), liked);
+  same(applyComment(liked, C, { type: "unlike", id: root.id }, T0 + 9_500, no), liked);
+  // A real one does change it, and says whose like of which comment went, so its notice can go too.
+  const back = applyComment(liked, B, { type: "unlike", id: root.id }, T0 + 10_000, no);
+  assert.notEqual(ok(back), liked);
+  assert.ok("effect" in back && back.effect?.type === "unlike" && back.effect.by === B && back.effect.comment.wallet === A);
+  assert.deepEqual(liked.likes, { [root.id]: [B] }, "the document given is never changed");
+});
+
+test("a signed time is whole milliseconds", () => {
+  assert.equal(isSignedTime(T0), true);
+  // These would all sign as the same message, and count as later than one another.
+  assert.equal(commentMessage({ type: "delete", id: "x" }, COIN, A, T0 + 0.5, ON), commentMessage({ type: "delete", id: "x" }, COIN, A, T0, ON));
+  for (const bad of [T0 + 0.5, Number.NaN, Infinity, 2 ** 53, String(T0), null, undefined]) assert.equal(isSignedTime(bad), false, String(bad));
+  assert.match(checkPass(T0 + 60_000.5, T0)!, /run out/);
+});
+
+test("the feed's newest comments come from every coin that can be read", () => {
+  const { d, root, reply, nested } = thread();
+  const other = "0x00000000000000000000000000000000000000dd";
+  const liked = ok(applyComment(d, B, { type: "like", id: root.id }, T0 + 3_000, yes));
+  const second = ok(applyComment(emptyComments(other), B, { type: "post", text: "elsewhere" }, T0 + 1_500, yes));
+  const broken = [null, {}, { items: null }, "?"].map((doc, i) => ({ token: `0x${i}`, doc: doc as CommentsDoc | null }));
+  const coins = [broken[0]!, { token: d.token, doc: liked }, broken[1]!, broken[2]!, { token: other, doc: second }, broken[3]!];
+  assert.deepEqual(
+    recentOf(coins, 20, B.toUpperCase().replace("0X", "0x")).map((c) => [c.token, c.id, c.likes, c.liked, c.replies]),
+    [
+      [d.token, nested.id, 0, false, 0],
+      [other, second.items[0]!.id, 0, false, 0],
+      [d.token, reply.id, 0, false, 0],
+      [d.token, root.id, 1, true, 2],
+    ],
+  );
+  assert.deepEqual(recentOf(coins, 2).map((c) => c.id), [nested.id, second.items[0]!.id]);
+  assert.equal(recentOf(coins, 20).some((c) => c.liked), false, "nobody asked as a wallet");
 });

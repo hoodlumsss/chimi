@@ -379,3 +379,39 @@ test("tips join the feed in time order, and the Following tab keeps tips by or t
   );
   assert.ok(forYou(items).some((i) => i.key === "tip:0xt1:0"), "For you shows tips");
 });
+
+test("coins someone else bought for a wallet are a trade on the coin and nothing that wallet did", () => {
+  const gift = trade({ wallet: B, eth: 9, received: true });
+  const own = [trade({ wallet: A, eth: 0.1 }), trade({ wallet: C, eth: 0.2 }), trade({ wallet: A, eth: 0.3 })];
+  const all = [...own, gift];
+  assert.equal(largestBuy(all, NOW - 86_400), own[2]!.key);
+  assert.equal(buyCounts(all).has(gift.key), false);
+  assert.deepEqual(topTraders(all, NOW - 86_400).map((r) => r.wallet), [A, C]);
+  assert.deepEqual(suggestTraders([], all, []).map((s) => s.wallet), [A, C]);
+  const day = digest(all, NOW);
+  assert.deepEqual([day.trades, day.wallets], [4, 2]);
+  assert.ok(Math.abs(day.eth - 9.6) < 1e-9, "its ETH still went through the pool");
+
+  const items = buildFeed({ trades: all, launches: [], comments: [], following: [B], now: NOW });
+  assert.deepEqual(fromFollowed(items), [], "followers of the wallet don't see it as its trade");
+  const burst = groupBursts(items).find((i) => i.kind === "burst");
+  assert.ok(burst?.kind === "burst");
+  // The day's largest buy, 0.3 ETH, keeps its own row.
+  assert.deepEqual([burst.buys, burst.sells, burst.received, burst.trades.length], [2, 0, 1, 3]);
+  assert.deepEqual(burst.wallets, [C, A]);
+  assert.ok(Math.abs(burst.eth - 0.3) < 1e-9, "what they spent, without the 9 ETH someone else did");
+});
+
+test("receiving coins neither leads nor follows anyone", () => {
+  const mine = trade({ wallet: ME, time: NOW - 900 });
+  assert.equal(copies([mine, trade({ wallet: A, received: true })], ME, [A]).length, 0);
+  assert.equal(copies([{ ...mine, received: true }, trade({ wallet: A })], ME, [A]).length, 0);
+  assert.equal(copies([mine, trade({ wallet: A })], ME, [A]).length, 1);
+});
+
+test("a burst of nothing but received coins names who got them", () => {
+  const gifts = [B, C, B].map((wallet) => trade({ wallet, received: true }));
+  const [burst] = groupBursts(buildFeed({ trades: gifts, launches: [], comments: [], now: NOW }));
+  assert.ok(burst?.kind === "burst");
+  assert.deepEqual([burst.buys, burst.sells, burst.received, burst.wallets], [0, 0, 3, [B, C]]);
+});

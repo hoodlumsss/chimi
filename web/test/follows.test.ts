@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import {
   MAX_FOLLOWING,
   NEED_DOJANG,
+  SIGNATURE_TTL_MS,
   applyFollow,
   emptyFollows,
   followMessage,
@@ -11,8 +12,13 @@ import {
   followersOf,
   followingOf,
   isFollowing,
-  type FollowsState,
+  publicFollows,
+  type FollowsDoc,
 } from "../src/lib/chimi/follow-rules.ts";
+import { DOJANG_UNREAD } from "../src/lib/chimi/known-profile-rules.ts";
+import { signedOnce } from "../src/lib/chimi/last-action-rules.ts";
+
+const ON = { site: "www.chimi.club", network: "GIWA Sepolia", chainId: 91342 };
 
 const A = "0x00000000000000000000000000000000000000a1";
 const B = "0x00000000000000000000000000000000000000b2";
@@ -20,7 +26,7 @@ const C = "0x00000000000000000000000000000000000000c3";
 const yes = { verified: true };
 const no = { verified: false };
 
-function ok(out: ReturnType<typeof applyFollow>): FollowsState {
+function ok(out: ReturnType<typeof applyFollow>): FollowsDoc {
   assert.ok("state" in out, "error" in out ? out.error : "");
   return out.state;
 }
@@ -66,13 +72,40 @@ test("a wallet can't follow itself, and following twice changes nothing", () => 
   refused(applyFollow(emptyFollows(), A, { type: "follow", wallet: A }, yes), 400);
   const once = ok(applyFollow(emptyFollows(), A, { type: "follow", wallet: B }, yes));
   // Already following: fine even without a Dojang now, because nothing changes.
-  assert.deepEqual(ok(applyFollow(once, A, { type: "follow", wallet: B }, no)), once);
+  assert.equal(ok(applyFollow(once, A, { type: "follow", wallet: B }, no)), once, "the same document: nothing to write");
+});
+
+test("a Dojang that couldn't be read is not taken for none", () => {
+  const unread = { verified: false, unknown: true };
+  assert.equal(refused(applyFollow(emptyFollows(), A, { type: "follow", wallet: B }, unread), 503), DOJANG_UNREAD);
+  const s = ok(applyFollow(emptyFollows(), A, { type: "follow", wallet: B }, { verified: true, unknown: false }));
+  assert.equal(ok(applyFollow(s, A, { type: "follow", wallet: B }, unread)), s, "nothing to check when nothing changes");
+  assert.deepEqual(ok(applyFollow(s, A, { type: "unfollow", wallet: B }, unread)).following, {});
+});
+
+test("the public answer leaves out when each wallet last signed", () => {
+  const doc = { ...ok(applyFollow(emptyFollows(), A, { type: "follow", wallet: B }, yes)), lastAction: { [A]: 1 } };
+  assert.deepEqual(publicFollows(doc), { version: 1, following: { [A]: [B] } });
+  assert.deepEqual(doc.lastAction, { [A]: 1 });
+});
+
+test("a follow taken back can't be sent again, and old signing times go from the document", () => {
+  const T0 = Date.UTC(2026, 11, 1);
+  const old = Object.fromEntries(Array.from({ length: 500 }, (_, i) => [`0x${i}`, T0 - 3 * SIGNATURE_TTL_MS]));
+  const send = (doc: FollowsDoc, type: "follow" | "unfollow", time: number, now: number) =>
+    signedOnce(doc, { wallet: A, time }, now, SIGNATURE_TTL_MS, (d) => ok(applyFollow(d, A, { type, wallet: B }, yes)));
+  const followed = send({ ...emptyFollows(), lastAction: old }, "follow", T0, T0);
+  assert.ok(!("error" in followed));
+  assert.deepEqual(followed.lastAction, { [A]: T0 });
+  const stopped = send(followed, "unfollow", T0 + 1_000, T0 + 1_000);
+  assert.ok(!("error" in stopped));
+  assert.deepEqual(send(stopped, "follow", T0, T0 + 2_000), { error: "That signature was already used.", status: 409 });
 });
 
 test("unfollowing someone you don't follow is not an error, and an empty list is dropped", () => {
   const s = ok(applyFollow(emptyFollows(), A, { type: "follow", wallet: B }, yes));
-  assert.deepEqual(ok(applyFollow(s, A, { type: "unfollow", wallet: C }, yes)), s);
-  assert.deepEqual(ok(applyFollow(s, C, { type: "unfollow", wallet: B }, yes)).following, { [A]: [B] });
+  assert.equal(ok(applyFollow(s, A, { type: "unfollow", wallet: C }, yes)), s, "the same document: nothing to write");
+  assert.equal(ok(applyFollow(s, C, { type: "unfollow", wallet: B }, yes)), s);
   assert.deepEqual(ok(applyFollow(s, A, { type: "unfollow", wallet: B }, yes)).following, {});
 });
 
@@ -100,10 +133,10 @@ test("anything that isn't an address is refused, and the old state is never chan
 test("the signed message names the action, both wallets and the time", () => {
   const time = Date.UTC(2026, 10, 10, 12, 0, 0);
   assert.equal(
-    followMessage({ type: "follow", wallet: `0x${B.slice(2).toUpperCase()}` }, A, time),
-    `Chimi follows: follow ${B}\n\nWallet: ${A}\nTime: 2026-11-10T12:00:00.000Z`,
+    followMessage({ type: "follow", wallet: `0x${B.slice(2).toUpperCase()}` }, A, time, ON),
+    `Chimi follows: follow ${B}\n\nSite: www.chimi.club\nNetwork: GIWA Sepolia (91342)\nWallet: ${A}\nTime: 2026-11-10T12:00:00.000Z`,
   );
-  assert.match(followMessage({ type: "unfollow", wallet: B }, A, time), /^Chimi follows: stop following 0x0+b2\n/);
+  assert.match(followMessage({ type: "unfollow", wallet: B }, A, time, ON), /^Chimi follows: stop following 0x0+b2\n/);
   // Following and unfollowing the same wallet at the same moment sign different text.
-  assert.notEqual(followMessage({ type: "follow", wallet: B }, A, time), followMessage({ type: "unfollow", wallet: B }, A, time));
+  assert.notEqual(followMessage({ type: "follow", wallet: B }, A, time, ON), followMessage({ type: "unfollow", wallet: B }, A, time, ON));
 });

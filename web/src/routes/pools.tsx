@@ -3,17 +3,19 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createWalletClient, custom, encodeFunctionData, type Address } from "viem";
 import { dexOf, dexesOf, erc20Abi, giwaChain, positionManagerAbi } from "@/lib/chimi/chain";
 import { publicClient } from "@/lib/chimi/client";
-import { feeLabel, loadSwapWindow, wethPerToken, type Coin } from "@/lib/chimi/market";
+import { feeLabel, loadSwapWindow, short, wethPerToken, type Coin } from "@/lib/chimi/market";
 import { compactUsd, pct } from "@/lib/chimi/format";
 import { useEthUsd } from "@/lib/chimi/live";
 import { useTokenImages } from "@/lib/chimi/token-image";
 import { POOL_FEE } from "@/lib/chimi/chain";
 import { tickFromSqrtPriceX96 } from "@/lib/chimi/range";
+import { NotConfirmed, landed } from "@/lib/chimi/tx";
 import { activeProvider } from "@/lib/chimi/wallets";
 import { IconArrowDown, IconChevronLeft, IconChevronRight, IconPlus, IconSearch } from "@/components/chimi/icons";
 import { PairMark } from "@/components/chimi/pair-mark";
 import { useChimi } from "@/components/chimi/provider";
 import { toast } from "@/components/chimi/toast";
+import { SentNote, toastSent } from "@/components/chimi/trade-done";
 import { SectionTabs } from "@/components/chimi/section-tabs";
 import { Empty, PageHead } from "@/components/chimi/ui";
 import { LiveNumber } from "@/components/chimi/motion";
@@ -85,8 +87,9 @@ function PoolsPage() {
   const images = useTokenImages(useMemo(() => coins.map((coin) => coin.token), [coins]));
   const scroller = useRef<HTMLDivElement>(null);
   const [edges, setEdges] = useState({ left: false, right: false });
-  const [note, setNote] = useState("");
+  const [note, setNote] = useState<ReactNode>("");
   const [busy, setBusy] = useState(false);
+  const [reload, setReload] = useState(0);
 
   useEffect(() => {
     const listed = coins.filter((coin) => !coin.preview);
@@ -163,7 +166,7 @@ function PoolsPage() {
     return () => {
       cancel = true;
     };
-  }, [deployment, account, coins]);
+  }, [deployment, account, coins, reload]);
 
   useEffect(() => {
     const el = scroller.current;
@@ -238,15 +241,17 @@ function PoolsPage() {
           functionName: "multicall",
           args: [calls],
         });
-        const receipt = await publicClient.waitForTransactionReceipt({ hash });
-        if (receipt.status !== "success") throw new Error("Collecting fees failed on-chain, so nothing changed. Try again.");
+        await landed(hash, "Collecting fees failed on-chain, so nothing changed. Try again.");
       }
       setNote("Fees collected.");
       toast({ kind: "good", title: "Fees collected", body: "They’re in your wallet as ETH and tokens." });
     } catch (err) {
-      setNote(err instanceof Error ? err.message : "Could not collect fees.");
+      if (err instanceof NotConfirmed) toastSent(err.hash);
+      setNote(err instanceof NotConfirmed ? <SentNote hash={err.hash} /> : short(err));
     } finally {
       setBusy(false);
+      // Some may have been collected even if a later one failed, so the positions are read again either way.
+      setReload((n) => n + 1);
     }
   }
 

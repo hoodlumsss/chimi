@@ -1,7 +1,9 @@
+import { SIGNED_ON } from "@/lib/chimi/signed-on";
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { publicClient } from "@/lib/chimi/client";
 import { readProfiles } from "@/lib/chimi/identity";
-import { emptyHouses, houseMessage, type HouseAction, type HousesState } from "@/lib/chimi/house-rules";
+import { emptyHouses, houseMessage, requestEnded, requestOf, type HouseAction, type HousesState } from "@/lib/chimi/house-rules";
+import { keepKnown } from "@/lib/chimi/known-profile-rules";
 import { summarize, type Points, type PointsFile, type Profile } from "@/lib/chimi/points-rules";
 import { useChimi } from "@/components/chimi/provider";
 
@@ -63,17 +65,18 @@ export const useHouses = houses.use;
 
 /**
  * Up.id names and Dojangs for these wallets. The points book already carries them for traders; anyone else (a house
- * member who hasn't traded, the connected wallet) is read from GIWA here.
+ * member who hasn't traded, the connected wallet) is read from GIWA here. A wallet whose Dojang couldn't be read is left
+ * out, and one whose name couldn't be read has none for now; both are asked about again with the next read.
  */
 export function useProfiles(wallets: string[], known?: Record<string, Profile>) {
   const key = [...new Set(wallets.map((w) => w.toLowerCase()))].sort().join(",");
   const [read, setRead] = useState<Record<string, Profile>>({});
   useEffect(() => {
-    const missing = key ? key.split(",").filter((w) => !known?.[w] && !read[w]) : [];
+    const missing = key ? key.split(",").filter((w) => !known?.[w] && (!read[w] || read[w].nameUnknown)) : [];
     if (missing.length === 0) return;
     let cancel = false;
     void readProfiles(publicClient, missing)
-      .then((got) => !cancel && setRead((r) => ({ ...r, ...got })))
+      .then((got) => !cancel && setRead((had) => withRead(had, got)))
       .catch(() => undefined);
     return () => {
       cancel = true;
@@ -83,26 +86,82 @@ export function useProfiles(wallets: string[], known?: Record<string, Profile>) 
   return { ...read, ...known };
 }
 
-/** The connected wallet's own profile, read fresh (it may have just got a Dojang). */
+/** These profiles with what was just read. Anything GIWA didn't answer about keeps its last known answer. */
+function withRead(had: Record<string, Profile>, got: Record<string, Profile>) {
+  const out = { ...had };
+  for (const [wallet, profile] of Object.entries(got)) {
+    const next = keepKnown(had[wallet], profile);
+    if (next) out[wallet] = next;
+  }
+  return out;
+}
+
+/**
+ * The connected wallet's own profile, read fresh (it may have just got a Dojang). null until its Dojang has been read,
+ * so nobody is told they have none because GIWA didn't answer.
+ */
 export function useMyProfile() {
   const { account } = useChimi();
-  const [profile, setProfile] = useState<Profile | null>(null);
+  const [read, setRead] = useState<Record<string, Profile>>({});
   const [checking, setChecking] = useState(false);
   const check = useCallback(async () => {
     if (!account) return;
     setChecking(true);
     try {
       const got = await readProfiles(publicClient, [account]);
-      setProfile(got[account.toLowerCase()] ?? null);
+      setRead((had) => withRead(had, got));
     } finally {
       setChecking(false);
     }
   }, [account]);
   useEffect(() => {
-    setProfile(null);
     void check().catch(() => undefined);
   }, [check]);
-  return { profile, checking, check };
+  return { profile: (account && read[account.toLowerCase()]) || null, checking, check };
+}
+
+const askedKey = (wallet: string) => `chimi.house.asked.${wallet}`;
+
+/** The request this browser last saw the wallet waiting on. */
+function savedAsk(wallet: string): { tag: string; at: number } | null {
+  try {
+    const saved = JSON.parse(localStorage.getItem(askedKey(wallet)) ?? "null") as { tag?: unknown; at?: unknown } | null;
+    return typeof saved?.tag === "string" && typeof saved.at === "number" ? { tag: saved.tag, at: saved.at } : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveAsk(wallet: string, ask: { tag: string; at: number } | null) {
+  try {
+    if (ask) localStorage.setItem(askedKey(wallet), JSON.stringify({ tag: ask.tag, at: ask.at }));
+    else localStorage.removeItem(askedKey(wallet));
+  } catch {
+    /* private mode: the page just goes back to "Ask to join" */
+  }
+}
+
+/**
+ * The house whose head turned the connected wallet's request down, or let it lapse. Only the wallet that asked should
+ * hear this and inboxes are public, so its own browser remembers the request and notices when it stops waiting.
+ */
+export function useEndedRequest(): string | null {
+  const { account } = useChimi();
+  const { data } = useHouses();
+  const me = account?.toLowerCase();
+  const [ended, setEnded] = useState<string | null>(null);
+  useEffect(() => {
+    // Houses that couldn't be read look empty, which says nothing about the request.
+    if (!me || !data?.writable) return setEnded(null);
+    const now = Date.now();
+    const waiting = requestOf(data.state, me, now);
+    if (waiting) saveAsk(me, waiting);
+    const asked = savedAsk(me);
+    const over = !!asked && requestEnded(data.state, me, asked, now);
+    if (asked && !waiting && !over) saveAsk(me, null);
+    setEnded(over ? asked.tag : null);
+  }, [me, data]);
+  return ended;
 }
 
 /** Signs one house action with the connected wallet (connecting first if needed) and sends it. */
@@ -121,7 +180,7 @@ export function useHouseAction() {
         try {
           who = account ?? (await connect())?.who;
           if (!who) throw new Error("Connect a wallet first.");
-          signature = await signMessage(houseMessage(action, who, time));
+          signature = await signMessage(houseMessage(action, who, time, SIGNED_ON));
         } catch (e) {
           const text = e instanceof Error ? `${e.name} ${e.message}` : String(e);
           if (/reject|denied|cancel/i.test(text)) throw new Error("You cancelled the signature.");
@@ -133,7 +192,13 @@ export function useHouseAction() {
           body: JSON.stringify({ wallet: who, action, time, signature }),
         });
         const body = (await res.json().catch(() => ({}))) as Partial<HousesResponse> & { error?: string };
-        if (!res.ok || !body.state) throw new Error(body.error ?? "Something went wrong. Try again.");
+        if (!res.ok || !body.state) {
+          // The page may have offered something that is no longer so, such as a request already withdrawn.
+          if (res.status < 500) void houses.refresh();
+          throw new Error(body.error ?? "Something went wrong. Try again.");
+        }
+        // Taking a request back is no news to the wallet that did it.
+        if (action.type === "withdraw") saveAsk(who.toLowerCase(), null);
         houses.put(body as HousesResponse);
         return true;
       } catch (e) {

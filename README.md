@@ -56,10 +56,10 @@ KEEPER=0x… PRIVATE_KEY=0x… forge script script/DeployChimiFlywheel.s.sol \
 
 The script checks that the signer owns the pad and that CHIMI is a 1% coin on the first DEX before it sends anything. It adds `dexes` and `flywheel` to `web/public/deployments.json` and leaves the first DEX's addresses at the top level.
 
-**The keeper** (`web/src/server/flywheel.ts`) runs once a day at 00:10 KST, from Vercel Cron (`vite.config.ts`) to `/api/keeper/flywheel`. Each step runs even if the one before it fails:
+**The keeper** (`web/src/server/flywheel.ts`) runs ten minutes past every hour, from Vercel Cron (`vite.config.ts`) to `/api/keeper/flywheel`. It burns on every run; it sweeps and pays once a day, on the first run after midnight KST, and tries a step that failed again an hour later. Each step runs even if the one before it fails:
 
 1. It sweeps the fees of every coin, on both DEXes, which pays creators their 70% automatically.
-2. It burns with the burn half, up to 0.25 ETH a day, at no less than 98% of a dry run's price.
+2. It burns with the burn half. It waits when the price is more than 2% above its average over the last 9,000 blocks (about two and a half hours), spends at most a 200th of the pool's ETH side a run and 0.25 ETH a KST day on one coin (counted in Redis), and takes no less than 98% of a dry run's price.
 3. It pays the KST day that just ended. A wallet's share is its average CHIMI balance over that day, worked out from CHIMI's transfers, so buying just before the payout earns little. The rules are in `web/src/lib/chimi/flywheel-rules.ts`, with tests in `web/test/flywheel.test.ts`. Pools, contracts, the burn address and Chimi's own wallets are left out.
 
 The day's plan is saved before anything is sent, so a stopped run finishes the same plan next time. Env: `KEEPER_PRIVATE_KEY` (the keeper wallet) and `CRON_SECRET` (Vercel sends it to the cron route; nothing else may call it). `?dry=1` plans a run without sending anything. `/api/flywheel` serves the last run's report to the rewards panel on the Points page and the CHIMI page.
@@ -85,7 +85,7 @@ PRIVATE_KEY=0x… forge script script/DeployChimiFeeChoice.s.sol \
   --rpc-url https://sepolia-rpc.giwa.io --broadcast
 ```
 
-`KEEPER` defaults to the flywheel's keeper and `RETARGET=false` leaves coins already launched on the flywheel. The script adds `burner` to `web/public/deployments.json`; the app shows the choice once it's there. The keeper burns CHIMI from the burner and each coin from its own burner after the sweep, fullest first and at most 15 coins a run, on the same 0.25 ETH and 98% terms.
+`KEEPER` defaults to the flywheel's keeper and `RETARGET=false` leaves coins already launched on the flywheel. The script adds `burner` to `web/public/deployments.json`; the app shows the choice once it's there. The keeper burns CHIMI from the burner and each coin from its own burner after the sweep, fullest first and at most 15 coins a run, on the same terms.
 
 ## Site
 
@@ -131,25 +131,25 @@ Not built yet: house updates in the feed.
 
 Name and symbol are on-chain; the picture, description, and links are a token profile, stored the same way as eve.fun (Arcfun):
 
-1. **Picture bytes → Vercel Blob.** The browser shrinks the file to a 256px JPEG, then `POST /api/upload` (`web/src/server/upload.ts`) puts it under `chimi/` in a public Blob store and returns its `https://…public.blob.vercel-storage.com/chimi/…` URL. The limits are 1 MB, jpeg/png/gif/webp only, and 12 uploads/min per IP.
-2. **Profile record → Upstash Redis (KV).** The creator signs a register message once (no gas) covering the payload hash, a single-use nonce and a timestamp. `POST /api/token-meta` (`web/src/server/token-meta.ts`) checks the signer is the coin's creator on the factory, burns the nonce, and merges the record into `chimi:token:meta:<lowercase token>`.
-3. **Read-back.** Every page asks `GET /api/token-meta?tokens=…`, which does one KV `MGET` and is CDN-cached (`s-maxage=60`). After that it falls back to the GIWA explorer's token icon, then the copy kept in the launching browser, then the seal initials.
+1. **Picture bytes → Vercel Blob.** The browser shrinks the file to a 256px JPEG, then `POST /api/upload` (`web/src/server/upload.ts`) puts it under `chimi/` in a public Blob store and returns its `https://…public.blob.vercel-storage.com/chimi/…` URL. The limits are 100 KB, JPEG/PNG/GIF/WebP only (told by the file's first bytes), and 12 uploads/min per IP.
+2. **Profile record → Upstash Redis (KV).** The creator signs a register message once (no gas) covering the payload hash, a single-use nonce and a timestamp. `POST /api/token-meta` (`web/src/server/token-meta.ts`) checks the signer is the coin's creator on the factory, burns the nonce, and merges the record into `chimi:token:meta:<lowercase token>`. The picture must be in Chimi's own Blob store, or be the one the coin already has.
+3. **Read-back.** Every page asks `GET /api/token-meta?tokens=…`, which does one KV `MGET` and is CDN-cached (`s-maxage=60`). After that it falls back to the GIWA explorer's token icon, if the explorer serves the file itself (asked once an hour per coin), then the copy kept in the launching browser, then the seal initials.
 
 Env vars (same names as eve.fun): `BLOB_READ_WRITE_TOKEN`, which Vercel adds when a Blob store is connected, and `KV_REST_API_URL` + `KV_REST_API_TOKEN`, which Vercel adds when an Upstash Redis/KV store is connected (`UPSTASH_REDIS_REST_URL` + `UPSTASH_REDIS_REST_TOKEN` also work). Without them, reads still work and pictures stay in the creator's browser. A creator can (re)publish from the coin page with "Set picture".
 
 
 ### The quote in the trade panel
 
-The coin page's trade panel shows what the pool would really pay for the amount typed, the price impact, and the minimum received. GIWA has no quoter contract, so the page runs the swap itself as a call that changes nothing (`web/src/lib/chimi/quote.ts`): the node is asked what the router would pay a stand-in wallet that, for the length of that one call, is given the ETH or the coins to spend (an `eth_call` with a state override; for a sale the stand-in's balance and allowance are written into the coin's storage, which is OpenZeppelin's standard layout). The answer accounts for the fee, the pool's depth and every range the price crosses.
+The trade panels on the coin page and on Swap show what the pool would really pay for the amount typed, the price impact, and the minimum received. GIWA has no quoter contract, so the page runs the swap itself as a call that changes nothing (`web/src/lib/chimi/quote.ts`): the node is asked what the router would pay a stand-in wallet that, for the length of that one call, is given the ETH or the coins to spend (an `eth_call` with a state override; for a sale the stand-in's balance and allowance are written into the coin's storage, which is OpenZeppelin's standard layout). The answer accounts for the fee, the pool's depth and every range the price crosses.
 
 - The quote is asked for a moment after typing stops, again every 12 seconds while an amount sits there, and again when the pool's price changes.
 - **Price impact** is what the trade loses to its own weight beyond the pool's fee (`web/src/lib/chimi/quote-rules.ts`). From 1% it is shown in gold; from 5% in red, with a note that a smaller amount gets a better price.
-- **Minimum received** is the quote less the chosen slippage, and it is the floor sent with the trade. If Buy or Sell is pressed before the quote has arrived, the page asks for it first.
-- If the node can't answer, the panel falls back to the price on the screen less the fee and says "Minimum received, about". That estimate ignores the trade's own weight, so a large trade made on it can fail on its floor rather than fill badly.
+- **Minimum received** is the quote less the chosen slippage, and it is the floor sent with the trade. The page asks for the quote again when Buy or Sell is pressed, before anything goes to the wallet, so a sale's minimum is fixed before its approval is sent. If the pool now pays less than the minimum on the page, nothing is sent and the new amount is shown.
+- If the node can't run the swap, the panel falls back to the pool's price, read at that moment, less the fee, and says "Minimum received, about". That estimate ignores the trade's own weight, so a large trade made on it can fail on its minimum. If the price can't be read either, nothing is sent.
 
 ### Selling for ETH
 
-A sale is an approval and then one transaction. The site calls the router's `multicall` with two steps: the swap, addressed to the router itself, and `unwrapWETH9`, which turns the pool's wrapped ETH into ETH and pays the seller. Both happen or neither does, the same minimum applies to both, and the sale lapses after 20 minutes. A buy or sale that lands but fails on-chain is reported as failed.
+A sale is an approval and then one transaction. The site calls the router's `multicall` with two steps: the swap, addressed to the router itself, and `unwrapWETH9`, which turns the pool's wrapped ETH into ETH and pays the seller. Both happen or neither does, the same minimum applies to both, and the sale lapses after 20 minutes. A buy or sale that lands but fails on-chain is reported as failed. One cancelled or replaced in the wallet is reported as cancelled, one sped up is followed under its new hash, and one the node won't confirm within 90 seconds is shown as "Sent, not confirmed yet" with its explorer link (`web/src/lib/chimi/tx-rules.ts`).
 
 Because the router receives the swap's output, the pool's `Swap` log names the router as the recipient of a sale. The seller is read from the coin's `Transfer` into the pool in the same transaction (`nameSellers` in `web/src/lib/chimi/market.ts`), with one extra log read per window of blocks that has such sales. The points book and the trade record already resolve these through the transaction's sender.
 
@@ -178,7 +178,7 @@ Numbers that several pages show (the ETH price, each pool's recent trades and ET
 
 Every wallet has a page at `/u/<address>`: what it holds, what it has bought and sold, its profit, the coins it launched, its house and its points. Addresses across the site link to it, and pasting an address into search offers it.
 
-The trades come from the trade record (`web/src/lib/chimi/ledger-rules.ts`, kept by `web/src/server/ledger.ts`). It works like the points book: there is no indexer. `GET /api/trader?wallet=0x…` reads the chain from where the record stopped, up to a budget per request, and answers with that wallet's record. It keeps one small document per wallet (a running tally per coin and the latest 200 trades) and a cursor, in the same Redis as the points book.
+The trades come from the trade record (`web/src/lib/chimi/ledger-rules.ts`, kept by `web/src/server/ledger.ts`). It works like the points book: there is no indexer. `GET /api/trader?wallet=0x…` reads the chain from where the record stopped, up to a budget per request, and answers with that wallet's record. It keeps one small document per wallet (a running tally per coin, the latest 200 trades and 50 received buys) and a cursor, in the same Redis as the points book. `GET /api/feed?received=1` lists the received buys of the last two days.
 
 - It starts at the factory's own block, which it asks the GIWA explorer for once. Set `CHIMI_LEDGER_START` to a block number to skip that (a local fork, for example).
 - The first fill reads about four days of chain per request, a few seconds apart, because the public RPC limits how fast logs can be read. A read that fails keeps everything before it.
@@ -190,7 +190,7 @@ A wallet can follow other wallets and see their trades under **Following** in th
 
 - Following is a message the wallet signs, with no transaction, handled like house actions (`web/src/lib/chimi/follow-rules.ts`, `POST /api/follows`).
 - Only a wallet with a GIWA Dojang can follow, so a follower count is a count of people. Anyone can be followed and anyone can unfollow. A wallet follows at most 100 others.
-- Who follows whom is one public document in Redis (`chimi:follows:v1`), read through `GET /api/follows`.
+- Who follows whom is one public document in Redis (`chimi:follows:v1`), read through `GET /api/follows`. When each wallet last signed is kept in the same document, to stop a signature being used twice, and is left out of the public answer.
 - The feed has two sources. Trades from about the last day are read live from the chain in the browser. Older ones come from the trade record through `GET /api/feed?wallet=0x…`, which runs a few minutes behind the chain's head. The page merges the two and drops duplicates.
 
 ### Copying a buy, and leading one
@@ -205,6 +205,8 @@ Leading a buy earns points, worked out from the chain and the follow list alone,
 - Nothing is taken from the buyer, and like every other point it only pays wallets with a Dojang.
 
 It applies from the day this ships; earlier days are unchanged. A trader's page shows how many buys it has led.
+
+Buys count for the wallet that sent the transaction. One sent by someone else, with the coins paid to another wallet, is "received" (`web/src/lib/chimi/sale-rules.ts`): it earns nothing, leads nothing, and isn't shown as that wallet's trade. Trades under 0.0005 ETH (`MIN_TRADE_ETH`) don't count. A day stays open for up to 6 hours (`CLOSE_WAIT_MS`) while GIWA doesn't answer about a trader's Dojang, so a node failure can't cost anyone their points.
 
 ### Comments
 
@@ -226,10 +228,12 @@ A connected wallet has a bell in the top bar. It lists what other wallets did th
 - someone replied to its comment, or replied to someone else in a thread it started;
 - someone liked its comment (likes of one comment are one line);
 - someone commented on a coin it launched;
-- someone followed it;
+- someone followed it (the line goes if they stop);
+- someone tipped it on a coin it launched (shown at the time of the tip's block);
+- a wallet asked to join the house it heads (the line goes once the request is settled), or a head let it into a house;
 - a wallet that follows it bought a coin after it did (the buy that earns lead points).
 
-The server adds an item when the thing happens: in `POST /api/comments` and `POST /api/follows`, and when the points book counts a led buy (`web/src/server/inbox.ts`; rules in `web/src/lib/chimi/inbox-rules.ts`). Adding to an inbox never fails the action that caused it. Each wallet's inbox is one document in Redis (`chimi:inbox:v1:<wallet>`) holding its latest 100 items, read with `GET /api/inbox?wallet=0x…`. Everything in an inbox is public already (comments, likes, follows and trades are), so reading takes no signature. What has been seen is remembered in the browser (`chimi.inbox.seen.<wallet>`), so the count is per browser. A line opens the comment on its coin's page, the coin, or the follower's page.
+The server adds an item when the thing happens: in `POST /api/comments`, `POST /api/follows`, `POST /api/houses` and `POST /api/tips`, and when the points book counts a led buy (`web/src/server/inbox.ts`; rules in `web/src/lib/chimi/inbox-rules.ts`). Adding to an inbox never fails the action that caused it. Each wallet's inbox is one document in Redis (`chimi:inbox:v1:<wallet>`) holding its latest 100 items, at most 20 from any one wallet, read with `GET /api/inbox?wallet=0x…`. It keeps which comment an item is about, not what the comment says: the words are looked up in the coin's comments when the inbox is read, so a deleted comment is gone from every inbox, and taking a like back takes its line out. Everything in an inbox is public already (comments, likes, follows and trades are), so reading takes no signature. What has been seen is remembered in the browser (`chimi.inbox.seen.<wallet>`), so the count is per browser. A line opens the comment on its coin's page, the coin, or the follower's page.
 
 Not built: push or email notifications, and a count that follows the wallet across browsers.
 

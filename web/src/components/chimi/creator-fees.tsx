@@ -1,11 +1,13 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { giwaChain } from "@/lib/chimi/chain";
 import { loadCreatorFees, shareLabel, type CreatorFees, type LockedPosition } from "@/lib/chimi/fees";
 import { amountText, money } from "@/lib/chimi/format";
 import { useEthUsd } from "@/lib/chimi/live";
 import { feeLabel, short, shortAddr, type Coin } from "@/lib/chimi/market";
+import { NotConfirmed } from "@/lib/chimi/tx";
 import { useChimi } from "@/components/chimi/provider";
 import { toast } from "@/components/chimi/toast";
+import { SentNote, toastSent } from "@/components/chimi/trade-done";
 import { Note } from "@/components/chimi/ui";
 
 const explorer = giwaChain.blockExplorers.default.url;
@@ -55,7 +57,7 @@ export function useCreatorFees(coins: Coin[], on: boolean, bump = 0) {
 function useClaim(onDone: () => void) {
   const { claimFees, unwrap } = useChimi();
   const [busy, setBusy] = useState(false);
-  const [note, setNote] = useState("");
+  const [note, setNote] = useState<ReactNode>("");
   const [kind, setKind] = useState<"" | "bad" | "good">("");
 
   async function claim(positions: LockedPosition[]) {
@@ -77,14 +79,25 @@ function useClaim(onDone: () => void) {
         setKind("good");
         setNote(`Claimed ${amount}.`);
         toast({ kind: "good", title: `Claimed ${amount}`, body: "It is in your wallet as ETH.", href: `${explorer}/tx/${unwrapped}` });
-      } catch {
+      } catch (err) {
         setKind("good");
+        if (err instanceof NotConfirmed) {
+          setNote(`Claimed ${amount}. Turning it into ETH isn’t confirmed yet.`);
+          toastSent(err.hash);
+          return;
+        }
         setNote(`Claimed ${amount} as wrapped ETH.`);
         toast({ kind: "good", title: `Claimed ${amount}`, body: "It arrived as wrapped ETH. Unwrap it from any coin’s trade panel.", href: `${explorer}/tx/${hash}` });
       }
     } catch (err) {
-      setKind("bad");
-      setNote(short(err));
+      if (err instanceof NotConfirmed) {
+        setKind("");
+        setNote(<SentNote hash={err.hash} />);
+        toastSent(err.hash);
+      } else {
+        setKind("bad");
+        setNote(short(err));
+      }
     } finally {
       setBusy(false);
       onDone();

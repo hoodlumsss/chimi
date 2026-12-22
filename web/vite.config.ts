@@ -14,8 +14,10 @@ export default defineConfig({
     tanstackStart(),
     nitro({
       vercel: {
-        // The fee flywheel's daily run (src/server/flywheel.ts), at 00:10 KST, just after the day it pays closes.
-        config: { crons: [{ path: "/api/keeper/flywheel", schedule: "10 15 * * *" }] },
+        // The keeper (src/server/flywheel.ts), ten minutes past every hour: it burns a little each time, and on the first
+        // run of a KST day, at 00:10, it also sweeps the fees and pays the day that just closed. RUN_MINUTE in
+        // src/lib/chimi/flywheel-rules.ts says the same. Vercel's free plan takes no more than one run a day.
+        config: { crons: [{ path: "/api/keeper/flywheel", schedule: "10 * * * *" }] },
         functions: { maxDuration: 60 },
       },
     }),

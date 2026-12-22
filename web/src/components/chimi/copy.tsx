@@ -1,3 +1,4 @@
+import { COPY_SIZES, sameSize, usualSize } from "@/lib/chimi/copy-rules";
 import { isFollowing } from "@/lib/chimi/follow-rules";
 import { useFollows } from "@/lib/chimi/follows";
 import { ethText } from "@/lib/chimi/format";
@@ -7,17 +8,14 @@ import { useChimi } from "@/components/chimi/provider";
 import { TraderLink } from "@/components/chimi/ui";
 
 const SIZE_KEY = "chimi.copy.eth";
-const SIZES = ["0.01", "0.05", "0.1"];
 
 /** The ETH amount this browser last chose when copying a trade; a small default the first time. */
 export function copySize(): string {
   try {
-    const saved = localStorage.getItem(SIZE_KEY);
-    if (saved && Number(saved) > 0) return saved;
+    return usualSize(localStorage.getItem(SIZE_KEY));
   } catch {
-    /* private mode */
+    return usualSize(null); // private mode
   }
-  return SIZES[0]!;
 }
 
 function rememberSize(eth: string) {
@@ -31,18 +29,21 @@ function rememberSize(eth: string) {
 /**
  * Sits above the trade fields when the page was opened by pressing Copy on someone's buy. It says whose buy it is,
  * offers a few sizes, and explains who earns from it. Nothing is sent until the buy button is pressed.
+ *
+ * The wallet comes from the link, and anyone can write one, so it is only named once its own buy of this coin has been
+ * found on the chain (`theirs`). Until then, or when there is none, the notice says nothing about anyone's trade.
  */
 export function CopyNotice({
   leader,
-  theirEth,
+  theirs,
   symbol,
   amount,
   onAmount,
   onDismiss,
 }: {
   leader: string;
-  /** What the trader being copied paid, if the link carried it. */
-  theirEth?: number;
+  /** What the trader being copied paid (wei), from their own trade. Missing when they have no buy here. */
+  theirs?: bigint;
   symbol: string;
   amount: string;
   onAmount: (eth: string) => void;
@@ -52,24 +53,27 @@ export function CopyNotice({
   const { data: follows } = useFollows();
   const mine = account?.toLowerCase() === leader.toLowerCase();
   const following = isFollowing(follows?.state, account, leader);
-  const same = theirEth ? String(Number(theirEth.toPrecision(4))) : undefined;
-  const sizes = same && !SIZES.includes(same) ? [...SIZES, same] : SIZES;
+  const same = theirs === undefined ? undefined : sameSize(theirs);
+  const sizes = same && !COPY_SIZES.includes(same) ? [...COPY_SIZES, same] : COPY_SIZES;
   const pick = (eth: string) => {
-    rememberSize(eth);
+    // Someone else's size is for this buy only; it doesn't become what every later copy starts at.
+    if (COPY_SIZES.includes(eth)) rememberSize(eth);
     onAmount(eth);
   };
   return (
     <div className="mt-2 rounded-xl border border-gold/25 bg-gold/8 px-3.5 py-3">
       <div className="flex items-start justify-between gap-2">
         <p className="min-w-0 text-[13px] leading-relaxed">
-          <span className="text-muted">Copying </span>
-          <TraderLink address={leader} size={14} className="gap-1.5 align-middle font-semibold" />
-          {theirEth ? (
-            <span className="text-muted">
-              , who put <span className="num text-fg">{ethText(theirEth)} ETH</span> into {symbol}.
-            </span>
+          {theirs === undefined ? (
+            <span className="text-muted">This link came from a Copy button. Pick your own size for {symbol}.</span>
           ) : (
-            <span className="text-muted">’s buy of {symbol}.</span>
+            <>
+              <span className="text-muted">Copying </span>
+              <TraderLink address={leader} size={14} className="gap-1.5 align-middle font-semibold" />
+              <span className="text-muted">
+                , who put <span className="num text-fg">{ethText(Number(theirs) / 1e18)} ETH</span> into {symbol}.
+              </span>
+            </>
           )}
         </p>
         <button type="button" onClick={onDismiss} aria-label="Stop copying" title="Stop copying" className="btn btn-icon btn-ghost -mt-0.5 -mr-1.5 size-6 rounded-md">
@@ -90,7 +94,7 @@ export function CopyNotice({
           </button>
         ))}
       </div>
-      {mine ? null : following ? (
+      {mine || theirs === undefined ? null : following ? (
         <p className="mt-2.5 text-xs text-muted">You follow them, so they earn points for leading this buy. It costs you nothing.</p>
       ) : (
         <div className="mt-2.5 flex items-center justify-between gap-3">

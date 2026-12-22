@@ -1,15 +1,15 @@
 import { useCallback, useEffect, useState } from "react";
-import { readContact, type ContactKind, type WaitlistEntry, type WaitlistStatus } from "@/lib/chimi/waitlist-rules";
+import { leadName, readContact, readSaved, withJoined, type JoinAnswer, type Joined, type WaitlistStatus } from "@/lib/chimi/waitlist-rules";
 import { useChimi } from "@/components/chimi/provider";
 
 /** How often an open page reads the count again. */
 const EVERY_MS = 30_000;
 
-/** What this browser joined with, so a returning visitor sees their place (an email's place can't be looked up). */
+/**
+ * What this browser joined with, so a returning visitor sees it. A wallet's place is told only once, so this is also
+ * the only copy of it (readSaved and withJoined in waitlist-rules.ts).
+ */
 const MINE_KEY = "chimi.waitlist.mine";
-
-/** A name this browser put on the waitlist and the place it got. */
-export type Joined = { contact: string; kind: ContactKind; entry: WaitlistEntry };
 
 async function read(wallet?: string): Promise<WaitlistStatus> {
   const res = await fetch(`/api/waitlist${wallet ? `?wallet=${wallet.toLowerCase()}` : ""}`);
@@ -17,34 +17,34 @@ async function read(wallet?: string): Promise<WaitlistStatus> {
   return (await res.json()) as WaitlistStatus;
 }
 
-function loadMine(): Joined | null {
+function loadMine(): Joined[] {
   try {
-    const raw = JSON.parse(localStorage.getItem(MINE_KEY) ?? "null") as Joined | null;
-    const contact = raw && typeof raw.contact === "string" ? readContact(raw.contact) : null;
-    if (!contact || typeof raw?.entry?.position !== "number" || typeof raw.entry.at !== "number") return null;
-    return { contact: contact.value, kind: contact.kind, entry: { position: raw.entry.position, at: raw.entry.at } };
+    return readSaved(JSON.parse(localStorage.getItem(MINE_KEY) ?? "null"));
   } catch {
-    return null;
+    return [];
   }
 }
 
-function saveMine(mine: Joined) {
+function saveMine(mine: Joined[]) {
   try {
-    localStorage.setItem(MINE_KEY, JSON.stringify(mine));
+    if (mine.length > 0) localStorage.setItem(MINE_KEY, JSON.stringify(mine));
+    else localStorage.removeItem(MINE_KEY);
   } catch {
-    /* private mode: the place shows until the page closes */
+    /* private mode: it shows until the page closes */
   }
 }
 
 /**
  * The mainnet waitlist as a page sees it: the count, and joining with an email or a wallet address (nothing to sign).
- * `joined` is this browser's place: what it last joined with, else the connected wallet's place when that wallet is
- * on the list. `status` is null until the first read.
+ * `joined` is what this visitor is on the list with (leadName), with its place when this browser was told one, and
+ * `email` the email this browser joined with, which forgetEmail clears from it. `status` is null until the first read.
  */
 export function useWaitlist() {
   const { account } = useChimi();
-  const [status, setStatus] = useState<WaitlistStatus | null>(null);
-  const [mine, setMine] = useState<Joined | null>(null);
+  const [status, setStatus] = useState<Omit<WaitlistStatus, "listed"> | null>(null);
+  // The connected wallet, once it was read as on the list.
+  const [listed, setListed] = useState<string | null>(null);
+  const [mine, setMine] = useState<Joined[]>([]);
   const [joining, setJoining] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -56,7 +56,11 @@ export function useWaitlist() {
     const load = () => {
       if (document.visibilityState !== "visible") return;
       read(account)
-        .then((s) => !off && setStatus(s))
+        .then((s) => {
+          if (off) return;
+          setStatus(s);
+          setListed(account && s.listed ? account.toLowerCase() : null);
+        })
         .catch(() => undefined);
     };
     load();
@@ -82,12 +86,12 @@ export function useWaitlist() {
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ contact: contact.value, website }),
       });
-      const body = (await res.json().catch(() => ({}))) as Partial<WaitlistStatus> & { error?: string };
-      if (!res.ok || !body.entry) throw new Error(body.error ?? "Something went wrong. Try again.");
-      const joined: Joined = { contact: contact.value, kind: contact.kind, entry: body.entry };
-      saveMine(joined);
-      setMine(joined);
-      setStatus((s) => ({ count: body.count ?? s?.count ?? 0, open: true, entry: contact.value === account?.toLowerCase() ? body.entry! : (s?.entry ?? null) }));
+      const body = (await res.json().catch(() => ({}))) as JoinAnswer | { error?: string };
+      if (!res.ok || !("ok" in body)) throw new Error(("error" in body && body.error) || "Something went wrong. Try again.");
+      const next = withJoined(mine, { contact: contact.value, kind: contact.kind, entry: body.kind === "wallet" ? (body.entry ?? null) : null });
+      saveMine(next);
+      setMine(next);
+      if (body.kind === "wallet") setStatus({ count: body.count, open: body.open });
       return true;
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -95,34 +99,43 @@ export function useWaitlist() {
     } finally {
       setJoining(false);
     }
-  }, [account]);
+  }, [mine]);
 
-  const walletJoined: Joined | null = account && status?.entry ? { contact: account.toLowerCase(), kind: "wallet", entry: status.entry } : null;
-  const joined = mine ?? walletJoined;
+  /** Clears the email from this browser. It stays on the list. */
+  const forgetEmail = useCallback(() => {
+    const next = mine.filter((j) => j.kind !== "email");
+    saveMine(next);
+    setMine(next);
+  }, [mine]);
+
+  // Only while that wallet is still the one connected.
+  const connected = account && listed === account.toLowerCase() ? listed : null;
+  const joined = leadName(mine, connected);
+  const email = mine.find((j) => j.kind === "email")?.contact ?? null;
   /** Whether a wallet of this visitor's is on the list, so the perks have somewhere to go. */
-  const hasWallet = mine?.kind === "wallet" || !!walletJoined;
+  const hasWallet = !!connected || mine.some((j) => j.kind === "wallet");
 
-  return { status, joined, hasWallet, joining, error, join, account };
+  return { status, joined, email, hasWallet, joining, error, join, forgetEmail, account };
 }
 
-/** A wallet's place on the waitlist, for its profile; null when it hasn't joined or while unknown. */
-export function useWaitlistPlace(wallet: string | undefined) {
-  const [position, setPosition] = useState<number | null>(null);
+/** Whether a wallet is on the waitlist, for its profile; false while unknown. */
+export function useOnWaitlist(wallet: string | undefined) {
+  const [listed, setListed] = useState(false);
   useEffect(() => {
-    setPosition(null);
+    setListed(false);
     if (!wallet) return;
     let off = false;
     read(wallet)
-      .then((s) => !off && setPosition(s.entry?.position ?? null))
+      .then((s) => !off && setListed(s.listed))
       .catch(() => undefined);
     return () => {
       off = true;
     };
   }, [wallet]);
-  return position;
+  return listed;
 }
 
-/** How many wallets are on the waitlist, for the home banner; null until read. */
+/** How long the waitlist's line is, for the home banner; null until read. */
 export function useWaitlistCount() {
   const [count, setCount] = useState<number | null>(null);
   useEffect(() => {

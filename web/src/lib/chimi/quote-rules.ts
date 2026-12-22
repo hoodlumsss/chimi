@@ -26,6 +26,29 @@ export function priceImpact(amountIn: bigint, out: bigint, priceWethPerToken: bi
 /** The least to accept: the quote less the slippage the trader allows, in hundredths of a percent. */
 export const minimumOut = (out: bigint, slippageBps: number) => (out * BigInt(10_000 - slippageBps)) / 10_000n;
 
+/** How long a quote stands. An older one is asked for again before a trade is sent from it. */
+export const FRESH_MS = 5_000;
+
+/** True while a quote read at `at` can still be traded on. A clock that went backwards doesn't make one fresh. */
+export const isFresh = (at: number, now: number) => now >= at && now - at <= FRESH_MS;
+
+/**
+ * The minimum to send with a trade, from what the pool pays at the press. `shown` is the minimum the page was showing
+ * from the pool's own quote, if it had one: when the pool now pays less than that, the answer is undefined, because the
+ * person pressed for the number on the screen and should see the new one first.
+ */
+export function floorAtPress(out: bigint, slippageBps: number, shown?: bigint): bigint | undefined {
+  if (shown !== undefined && out < shown) return undefined;
+  return minimumOut(out, slippageBps);
+}
+
+/**
+ * An older quote brought to the price now, when the pool can't be asked to run the swap: `then` and `now` are what the
+ * price alone promised when it was read and promises now. The trade's own weight, which the price says nothing of, stays
+ * in the number that way. Undefined when there is nothing to carry it by.
+ */
+export const carried = (out: bigint, then: bigint, now: bigint): bigint | undefined => (then > 0n ? (out * now) / then : undefined);
+
 /** How loudly to say the impact: nothing under 1%, a caution to 5%, a warning past it. */
 export function impactLevel(impact: number): "fine" | "caution" | "warning" {
   return impact >= 0.05 ? "warning" : impact >= 0.01 ? "caution" : "fine";

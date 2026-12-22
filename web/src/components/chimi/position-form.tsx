@@ -1,11 +1,10 @@
 import { Link } from "@tanstack/react-router";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   createWalletClient,
   custom,
   encodeFunctionData,
   formatEther,
-  maxUint256,
   parseEther,
   type Address,
   type WalletClient,
@@ -15,20 +14,23 @@ import {
   erc20Abi,
   giwaChain,
   positionManagerAbi,
-  wethAbi,
   type Deployment,
 } from "@/lib/chimi/chain";
 import { publicClient } from "@/lib/chimi/client";
 import { feeLabel, fmt, short, type Coin, type PoolSwap } from "@/lib/chimi/market";
+import { poolPriceNow } from "@/lib/chimi/quote";
 import { useTokenProfile } from "@/lib/chimi/token-image";
+import { NotConfirmed, approveExactly, landed } from "@/lib/chimi/tx";
 import { activeProvider } from "@/lib/chimi/wallets";
 import { IconArrowLeft, IconChevronRight } from "@/components/chimi/icons";
 import { EthLogo, TokenLogo } from "@/components/chimi/token-logo";
 import { PairMark } from "@/components/chimi/pair-mark";
 import { useChimi } from "@/components/chimi/provider";
 import { toast } from "@/components/chimi/toast";
+import { SentNote, toastSent } from "@/components/chimi/trade-done";
 import {
   bandPercents,
+  depositMinimums,
   depositSide,
   formatTokenPrice,
   fullRange,
@@ -36,6 +38,7 @@ import {
   pairAmount,
   parseTokenPrice,
   presetRange,
+  priceMove,
   ticksFromTokenPrices,
   tickFromSqrtPriceX96,
   tokenPriceBounds,
@@ -47,11 +50,8 @@ import {
 
 const MAX128 = 2n ** 128n - 1n;
 
-/** Waits for a transaction and throws if it reverted, so a failed step never reads as done. */
-async function landed(hash: `0x${string}`, what: string) {
-  const receipt = await publicClient.waitForTransactionReceipt({ hash });
-  if (receipt.status !== "success") throw new Error(`${what} failed on-chain, so nothing changed. Try again.`);
-}
+const SLIPPAGE = [100, 200, 500];
+
 const GAS_RESERVE = 50_000_000_000_000n;
 
 type Held = {
@@ -163,6 +163,7 @@ export function PositionDesk({
   connect,
   swaps,
   onChanged,
+  onPrice,
   ethUsd,
   stats,
   onBack,
@@ -173,6 +174,8 @@ export function PositionDesk({
   connect: () => Promise<unknown>;
   swaps: PoolSwap[];
   onChanged: () => void;
+  /** Hands the page a price read here, when it isn't the one on the screen any more. */
+  onPrice: (sqrtPriceX96: bigint) => void;
   ethUsd?: number;
   stats?: { tvl: string; vol: string; fees: string; apr: string };
   onBack?: () => void;
@@ -201,7 +204,12 @@ export function PositionDesk({
   const [ethBal, setEthBal] = useState(0n);
   const [wethBal, setWethBal] = useState(0n);
   const [tokenBal, setTokenBal] = useState(0n);
-  const [note, setNote] = useState("");
+  const [note, setNote] = useState<ReactNode>("");
+  // Which card the note belongs under: the new position's, or the one being changed.
+  const [noteAt, setNoteAt] = useState<"new" | "held">("new");
+  const [slippageBps, setSlippageBps] = useState(200);
+  // The amount typed last in each form, so the other side can follow when the price moves.
+  const typedRef = useRef<{ create?: ["eth" | "token", string]; increase?: ["eth" | "token", string] }>({});
   const [busy, setBusy] = useState(false);
   const [zoom, setZoom] = useState(1);
   const [tf, setTf] = useState<"1D" | "1W" | "1M" | "1Y" | "All">("1D");
@@ -276,6 +284,34 @@ export function PositionDesk({
     };
   }, [account, coin.token, deployment, reload]);
 
+  // Both forms are paired at the price on the screen, so when that moves the side that wasn't typed is worked out again.
+  useEffect(() => {
+    if (busy) return;
+    const { create, increase } = typedRef.current;
+    if (create) fillCreate(...create);
+    if (increase) fillIncrease(...increase);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [coin.sqrtPriceX96, busy]);
+
+  /** Empties a form, once what it held has been sent. */
+  function clearForm(kind: "new" | "increase") {
+    if (kind === "new") {
+      typedRef.current.create = undefined;
+      setCreateEth("");
+      setCreateToken("");
+    } else {
+      typedRef.current.increase = undefined;
+      setIncEth("");
+      setIncToken("");
+    }
+  }
+
+  /** What went wrong, or that the node hasn't said yet what became of it. */
+  function noteError(err: unknown) {
+    if (err instanceof NotConfirmed) toastSent(err.hash);
+    setNote(err instanceof NotConfirmed ? <SentNote hash={err.hash} /> : short(err));
+  }
+
   function applyPreset(next: RangePreset) {
     const range = presetRange(next, coin.sqrtPriceX96, coin.tokenIs0, spacing);
     const bounds = tokenPriceBounds(range.tickLower, range.tickUpper, coin.tokenIs0);
@@ -284,8 +320,7 @@ export function PositionDesk({
     setTicks(range);
     setMinText(formatTokenPrice(bounds.min));
     setMaxText(formatTokenPrice(bounds.max));
-    setCreateEth("");
-    setCreateToken("");
+    clearForm("new");
     setNote("");
   }
 
@@ -297,6 +332,7 @@ export function PositionDesk({
     const min = parseTokenPrice(minText);
     const max = parseTokenPrice(maxText);
     if (!(min > 0) || !(max > 0) || min === max) {
+      setNoteAt("new");
       setNote("Enter a min and a max price.");
       return;
     }
@@ -309,6 +345,7 @@ export function PositionDesk({
   }
 
   function fillCreate(edited: "eth" | "token", value: string) {
+    typedRef.current.create = [edited, value];
     if (edited === "eth") setCreateEth(value);
     else setCreateToken(value);
     const amount = readAmount(value);
@@ -326,6 +363,7 @@ export function PositionDesk({
 
   function fillIncrease(edited: "eth" | "token", value: string) {
     if (!selected) return;
+    typedRef.current.increase = [edited, value];
     if (edited === "eth") setIncEth(value);
     else setIncToken(value);
     const amount = readAmount(value);
@@ -343,107 +381,66 @@ export function PositionDesk({
     else setIncEth(side === "token" ? "" : trimWei(paired.ethAmount));
   }
 
-  async function approveAndSend(eth: bigint, tokens: bigint, asEth: boolean, range: TickRange, position?: Held) {
+  /**
+   * Sends a deposit that can't land at a price the person didn't agree to. Its minimums come from the pool's price now,
+   * before anything is approved: an approval tells anyone watching that a deposit is coming, so a price read after it
+   * could already have been pushed away from the real one.
+   */
+  async function deposit(eth: bigint, tokens: bigint, asEth: boolean, range: TickRange, position?: Held) {
     if (!account) return;
     await ensureChain();
+    setNote("Checking the price.");
+    const now = await poolPriceNow(coin.pool).catch(() => undefined);
+    if (!now) throw new Error("The price couldn’t be read, so nothing was sent. Try again in a moment.");
+    const side = depositSide(now, range, coin.tokenIs0);
+    if (priceMove(coin.sqrtPriceX96, now) > slippageBps / 10_000 || side !== depositSide(coin.sqrtPriceX96, range, coin.tokenIs0)) {
+      onPrice(now);
+      throw new Error("The price moved, so nothing was sent. The amounts now follow the new price: check them and press again.");
+    }
     const wallet = clientFor(account);
     const weth = deployment.weth;
-    const [token0, token1] = weth.toLowerCase() < coin.token.toLowerCase() ? [weth, coin.token] : [coin.token, weth];
-    const amount0 = token0.toLowerCase() === weth.toLowerCase() ? eth : tokens;
-    const amount1 = token1.toLowerCase() === weth.toLowerCase() ? eth : tokens;
-    if (eth > 0n && asEth) {
-      setNote("Wrapping ETH.");
-      const wrap = await wallet.writeContract({
-        account,
-        chain: giwaChain,
-        address: weth,
-        abi: wethAbi,
-        functionName: "deposit",
-        value: eth,
-      });
-      await landed(wrap, "Wrapping ETH");
+    const wethIs0 = !coin.tokenIs0;
+    const [token0, token1] = wethIs0 ? [weth, coin.token] : [coin.token, weth];
+    const [amount0, amount1] = wethIs0 ? [eth, tokens] : [tokens, eth];
+    const minimums = depositMinimums({ sqrtPriceX96: now, range, amount0, amount1, slippageBps });
+    if (!minimums) throw new Error("Those amounts are too small for this range.");
+    // ETH goes in with the deposit itself, so only the coin needs an approval, and only for what goes in.
+    for (const [token, amount] of [[weth, asEth ? 0n : eth], [coin.token, tokens]] as const) {
+      if (amount === 0n) continue;
+      await approveExactly({ client: wallet, who: account, token, spender: npm, amount, then: "nothing was added", onAsk: () => setNote("Approve the deposit in your wallet.") });
     }
-    for (const [asset, amt] of [[weth, eth], [coin.token, tokens]] as const) {
-      if (amt === 0n) continue;
-      const allowance = await publicClient.readContract({
-        address: asset,
-        abi: erc20Abi,
-        functionName: "allowance",
-        args: [account, npm],
-      });
-      if (allowance < amt) {
-        setNote("Approving the position manager.");
-        const approve = await wallet.writeContract({
-          account,
-          chain: giwaChain,
-          address: asset,
-          abi: erc20Abi,
-          functionName: "approve",
-          args: [npm, maxUint256],
-        });
-        await landed(approve, "The approval");
-      }
-    }
+    setNote(position ? "Increasing this position." : "Creating a position.");
     const deadline = BigInt(Math.floor(Date.now() / 1000) + 1200);
-    if (position) {
-      setNote("Increasing this position.");
-      const hash = await wallet.writeContract({
-        account,
-        chain: giwaChain,
-        address: npm,
-        abi: positionManagerAbi,
-        functionName: "increaseLiquidity",
-        args: [{
-          tokenId: position.id,
-          amount0Desired: amount0,
-          amount1Desired: amount1,
-          amount0Min: 0n,
-          amount1Min: 0n,
-          deadline,
-        }],
-      });
-      await landed(hash, "Adding liquidity");
-      setNote("Liquidity added. Unused tokens were returned.");
-      toast({ kind: "good", title: "Liquidity added" });
-      setIncEth("");
-      setIncToken("");
-    } else {
-      setNote("Creating a position.");
-      const hash = await wallet.writeContract({
-        account,
-        chain: giwaChain,
-        address: npm,
-        abi: positionManagerAbi,
-        functionName: "mint",
-        args: [{
-          token0,
-          token1,
-          fee,
-          tickLower: range.tickLower,
-          tickUpper: range.tickUpper,
-          amount0Desired: amount0,
-          amount1Desired: amount1,
-          amount0Min: 0n,
-          amount1Min: 0n,
-          recipient: account,
-          deadline,
-        }],
-      });
-      await landed(hash, "Creating the position");
-      setNote("Position created. Unused tokens were returned.");
-      toast({ kind: "good", title: "Position created", body: `Your ${coin.symbol}/ETH position is earning fees.` });
-      setCreateEth("");
-      setCreateToken("");
-    }
-    setReload((n) => n + 1);
-    onChanged();
+    const amounts = { amount0Desired: amount0, amount1Desired: amount1, ...minimums, deadline };
+    const call = position
+      ? encodeFunctionData({ abi: positionManagerAbi, functionName: "increaseLiquidity", args: [{ tokenId: position.id, ...amounts }] })
+      : encodeFunctionData({
+          abi: positionManagerAbi,
+          functionName: "mint",
+          args: [{ token0, token1, fee, tickLower: range.tickLower, tickUpper: range.tickUpper, recipient: account, ...amounts }],
+        });
+    const value = asEth ? eth : 0n;
+    const hash = await wallet.writeContract({
+      account,
+      chain: giwaChain,
+      address: npm,
+      abi: positionManagerAbi,
+      functionName: "multicall",
+      // The position manager wraps the ETH sent with a deposit itself; refundETH hands back what the deposit didn't take.
+      args: [value > 0n ? [call, encodeFunctionData({ abi: positionManagerAbi, functionName: "refundETH" })] : [call]],
+      value,
+    });
+    await landed(hash, `${position ? "Adding liquidity" : "Creating the position"} failed on-chain, so nothing was added. If the price moved past your slippage, try again.`);
+    setNote(position ? "Liquidity added. Unused tokens were returned." : "Position created. Unused tokens were returned.");
+    toast(position ? { kind: "good", title: "Liquidity added" } : { kind: "good", title: "Position created", body: `Your ${coin.symbol}/ETH position is earning fees.` });
   }
 
   async function submit(kind: "new" | "increase") {
     if (!account) {
-      await connect();
+      await connect().catch((err: unknown) => setNote(short(err)));
       return;
     }
+    setNoteAt(kind === "new" ? "new" : "held");
     const position = kind === "increase" ? selected : undefined;
     if (kind === "increase" && !position) return;
     let range = createRange;
@@ -479,11 +476,19 @@ export function PositionDesk({
       setNote("This range needs both tokens.");
       return;
     }
+    // The deposit is on its way or done: the form is emptied, and balances and positions are read again on their own.
+    const sent = () => {
+      clearForm(kind);
+      setReload((n) => n + 1);
+      onChanged();
+    };
     try {
       setBusy(true);
-      await approveAndSend(eth, tokens, kind === "new" ? createAsEth : incAsEth, range, position);
+      await deposit(eth, tokens, kind === "new" ? createAsEth : incAsEth, range, position);
+      sent();
     } catch (err) {
-      setNote(short(err));
+      noteError(err);
+      if (err instanceof NotConfirmed) sent();
     } finally {
       setBusy(false);
     }
@@ -491,6 +496,7 @@ export function PositionDesk({
 
   async function remove(pct: number) {
     if (!account || !selected || selected.liquidity === 0n) return;
+    setNoteAt("held");
     const liquidity = (selected.liquidity * BigInt(pct)) / 100n;
     if (liquidity === 0n) {
       setNote("That share is too small to remove.");
@@ -506,6 +512,8 @@ export function PositionDesk({
         encodeFunctionData({
           abi: positionManagerAbi,
           functionName: "decreaseLiquidity",
+          // No minimums needed: nothing is traded here. If someone pushes the price first, the position comes out as more
+          // of one token and less of the other, and at the real price that is worth at least as much.
           args: [{ tokenId: selected.id, liquidity, amount0Min: 0n, amount1Min: 0n, deadline }],
         }),
       ];
@@ -521,12 +529,13 @@ export function PositionDesk({
         functionName: "multicall",
         args: [calls],
       });
-      await landed(hash, "Removing liquidity");
+      await landed(hash, "Removing liquidity failed on-chain, so nothing changed. Try again.");
       setNote(pct === 100 ? "Position closed. Tokens are in your wallet." : `${pct}% removed. Tokens are in your wallet.`);
       setReload((n) => n + 1);
       onChanged();
     } catch (err) {
-      setNote(short(err));
+      noteError(err);
+      if (err instanceof NotConfirmed) setReload((n) => n + 1);
     } finally {
       setBusy(false);
     }
@@ -564,6 +573,7 @@ export function PositionDesk({
 
   async function collect() {
     if (!account || !selected) return;
+    setNoteAt("held");
     try {
       setBusy(true);
       setNote("Collecting fees.");
@@ -577,13 +587,14 @@ export function PositionDesk({
         functionName: "multicall",
         args: [collectCalls(selected.id, receiveEth)],
       });
-      await landed(hash, "Collecting fees");
+      await landed(hash, "Collecting fees failed on-chain, so nothing changed. Try again.");
       setNote("Fees collected.");
       toast({ kind: "good", title: "Fees collected" });
       setReload((n) => n + 1);
       onChanged();
     } catch (err) {
-      setNote(short(err));
+      noteError(err);
+      if (err instanceof NotConfirmed) setReload((n) => n + 1);
     } finally {
       setBusy(false);
     }
@@ -660,8 +671,7 @@ export function PositionDesk({
     setPreset(null);
     setMinText(formatTokenPrice(next.min));
     setMaxText(formatTokenPrice(next.max));
-    setCreateEth("");
-    setCreateToken("");
+    clearForm("new");
   };
 
   useEffect(() => {
@@ -771,12 +781,14 @@ export function PositionDesk({
                 <p className="text-sm text-muted">Increase this position. The range stays the same.</p>
                 <AmountField label={incAsEth ? "ETH" : "WETH"} value={increaseSide === "token" ? "" : incEth} onChange={(value) => fillIncrease("eth", value)} balance={account ? fmt(spendableEth(incAsEth), 4) : "—"} disabled={increaseSide === "token"} onMax={() => fillIncrease("eth", trimWei(spendableEth(incAsEth)))} />
                 <AmountField label={coin.symbol} value={increaseSide === "eth" ? "" : incToken} onChange={(value) => fillIncrease("token", value)} balance={account ? fmt(tokenBal, 2) : "—"} disabled={increaseSide === "eth"} onMax={() => fillIncrease("token", trimWei(tokenBal))} />
+                <SlippagePick value={slippageBps} onChange={setSlippageBps} />
                 <div className="flex items-center justify-between gap-3">
                   <EthToggle on={incAsEth} onChange={setIncAsEth} label="Add as ETH" />
                   <button type="button" disabled={busy} onClick={() => void submit("increase")} className="btn btn-primary">
                     {busy ? "Confirming…" : "Increase"}
                   </button>
                 </div>
+                {note && noteAt === "held" ? <p role="status" className="text-center text-sm text-muted">{note}</p> : null}
               </div>
             </div>
           ) : null}
@@ -896,10 +908,11 @@ export function PositionDesk({
                 </span>
               </div>
             </label>
+            <SlippagePick value={slippageBps} onChange={setSlippageBps} className="mt-4 px-1" />
             <button type="button" disabled={busy} onClick={() => void submit("new")} className="btn btn-xl btn-primary mt-4 w-full">
               {busy ? "Confirming…" : account ? "Create position" : "Connect wallet"}
             </button>
-            {note ? <p className="mt-3 text-center text-sm text-muted">{note}</p> : null}
+            {note && (noteAt === "new" || !selected) ? <p role="status" className="mt-3 text-center text-sm text-muted">{note}</p> : null}
           </div>
         </div>
       </div>
@@ -946,6 +959,28 @@ function PriceStep({
         <button type="button" aria-label={`Increase ${label}`} disabled={locked} onClick={onInc} className="grid size-8 place-items-center rounded-lg bg-raise2 hover:bg-edge">+</button>
         <button type="button" aria-label={`Decrease ${label}`} disabled={locked} onClick={onDec} className="grid size-8 place-items-center rounded-lg bg-raise2 hover:bg-edge">−</button>
       </div>
+    </div>
+  );
+}
+
+/** How far the price may move before a deposit is refused, for both forms. */
+function SlippagePick({ value, onChange, className = "" }: { value: number; onChange: (bps: number) => void; className?: string }) {
+  return (
+    <div className={`flex items-center justify-between gap-3 ${className}`} role="group" aria-label="Max slippage">
+      <span className="text-sm text-muted">Max slippage</span>
+      <span className="flex gap-1.5">
+        {SLIPPAGE.map((bps) => (
+          <button
+            key={bps}
+            type="button"
+            aria-pressed={value === bps}
+            onClick={() => onChange(bps)}
+            className={`num h-7 rounded-lg border px-2.5 text-[13px] font-medium ${value === bps ? "border-fg bg-fg text-bg" : "border-line text-muted hover:text-fg"}`}
+          >
+            {bps / 100}%
+          </button>
+        ))}
+      </span>
     </div>
   );
 }

@@ -11,15 +11,24 @@ import { readProfiles } from "@/lib/chimi/identity";
 import {
   CREATOR_SHARE,
   DAILY_POOL,
+  MIN_TRADE_ETH,
   closable,
   closeDays,
   emptyBook,
+  keepProfiles,
   sameSettings,
   score,
+  shownWallets,
+  trimBook,
+  unanswered,
   type PointsFile,
   type PointsSettings,
   type Lead,
+  type Profile,
+  type ScoredSwap,
 } from "@/lib/chimi/points-rules";
+import { creditOf } from "@/lib/chimi/sale-rules";
+import { blockTime, swapFacts } from "@/server/blocks";
 import { tell } from "@/server/inbox";
 import { docStore, takeLock } from "@/server/store";
 
@@ -60,12 +69,24 @@ export async function currentPoints(): Promise<{ file: PointsFile | null; writab
   const out = (file: PointsFile | null) => ({ file, writable: store.writable });
   if (!store.writable || (book && Date.now() - book.updatedAt < FRESH_MS)) return out(book);
   // One request reads the chain at a time; the others get the book as it is.
-  const release = await takeLock(`${KEY}:lock`, 30_000);
+  const release = await takeLock(`${KEY}:lock`, 30_000).catch((e: unknown) => {
+    console.error("[points]", "couldn't take the lock, so the book wasn't brought up to date:", e instanceof Error ? e.message : e);
+    return null;
+  });
   if (!release) return out(book);
   try {
     const leads: Lead[] = [];
     const next = await advance(book, settings, leads);
-    if (await store.save(next, rev)) {
+    let saved: boolean;
+    try {
+      saved = await store.save(next, rev);
+    } catch (e) {
+      // What was read is still right, so answer with it. The next request reads the same blocks again and tries again.
+      const size = `${Math.round(JSON.stringify(next).length / 1024)} KB`;
+      console.error("[points]", `COULDN'T SAVE the points book (${size}, read up to block ${next.through}):`, e instanceof Error ? e.message : e);
+      return out(next);
+    }
+    if (saved) {
       // Each wallet that led a buy hears of it, once the book that counted it is kept.
       await tell(
         leads.map((l) => ({
@@ -131,12 +152,13 @@ async function advance(prev: PointsFile | null, settings: PointsSettings, leads:
     book.tokens = length;
   }
 
-  // Swaps on every Chimi pool, a span at a time. A swap pays out to its recipient, which is the trader, unless a
-  // router took the output to unwrap it: then the trader is whoever sent the transaction. A first buy locked at launch
-  // pays out to the creator lock, so the same goes for it: the trader is the creator, whose own coin earns them nothing.
+  // Swaps on every Chimi pool, a span at a time. A swap pays out to its recipient, which is the trader when it sent the
+  // transaction too (sale-rules.ts creditOf). When a router took the output to unwrap it, the trader is whoever sent the
+  // transaction. A first buy locked at launch pays out to the creator lock, so the same goes for it: the trader is the
+  // creator, whose own coin earns them nothing.
   const pools = Object.keys(book.pools) as Address[];
   const d = deployment as Deployment;
-  const routers = new Set(
+  const passers = new Set(
     [...dexesOf(d).flatMap((x) => [x.swapRouter, x.positionManager]), ...(d.creatorLock ? [d.creatorLock.address] : [])].map((a) => a.toLowerCase()),
   );
   // Who follows whom, as it stands now: a followed wallet earns when a follower buys a coin after it (points-rules).
@@ -148,73 +170,105 @@ async function advance(prev: PointsFile | null, settings: PointsSettings, leads:
   const following = (wallet: string) => followingOf(follows ?? undefined, wallet);
   for (let spans = 0; book.through < headNum && spans < MAX_SPANS && Date.now() - started < TIME_BUDGET_MS; spans += PARALLEL) {
     const from = book.through + 1;
-    const to = Math.min(headNum, from + SPAN * PARALLEL - 1);
+    let to = Math.min(headNum, from + SPAN * PARALLEL - 1);
     if (pools.length > 0) {
-      const ranges = Array.from({ length: Math.ceil((to - from + 1) / SPAN) }, (_, i) => [from + i * SPAN, Math.min(to, from + (i + 1) * SPAN - 1)]);
-      const logs = (
-        await Promise.all(
-          ranges.flatMap(([a, b]) =>
-            chunks(pools, 500).map((address) => client.getLogs({ address, event: swapEvent, fromBlock: BigInt(a!), toBlock: BigInt(b!), strict: true })),
-          ),
-        )
-      ).flat();
-      const viaRouter = [...new Set(logs.filter((l) => routers.has(l.args.recipient.toLowerCase())).map((l) => l.transactionHash))];
-      const senders = new Map(
-        await Promise.all(viaRouter.map(async (hash) => [hash, (await client.getTransaction({ hash })).from.toLowerCase()] as const)),
-      );
-      const times = await blockTimes(client, logs);
-      // Who led a buy depends on what came before it, so the swaps are scored in chain order.
-      logs.sort((a, b) => Number(a.blockNumber - b.blockNumber) || a.logIndex - b.logIndex);
-      for (const log of logs) {
-        const pool = book.pools[log.address.toLowerCase()];
-        if (!pool) continue;
-        const recipient = log.args.recipient.toLowerCase();
-        const wallet = routers.has(recipient) ? senders.get(log.transactionHash) : recipient;
-        const weth = pool.wethIs0 ? log.args.amount0 : log.args.amount1;
-        const coin = pool.wethIs0 ? log.args.amount1 : log.args.amount0;
-        if (!wallet) continue;
-        const lead = score(
-          book,
-          // The pool paying the coin out is someone buying it.
-          { wallet, creator: pool.creator, eth: Number(formatEther(weth < 0n ? -weth : weth)), ts: times.get(log.blockNumber)!, token: pool.token, buy: coin < 0n },
-          following,
-        );
+      let swaps: ScoredSwap[];
+      try {
+        ({ swaps, to } = await readSwaps(client, book, pools, passers, from, to));
+      } catch (e) {
+        // Usually the RPC's rate limit. Keep everything read before this stretch; the next request carries on from here.
+        console.error("[points]", `stopped at block ${from}:`, e instanceof Error ? e.message.split("\n")[0] : e);
+        break;
+      }
+      for (const swap of swaps) {
+        const lead = score(book, swap, following);
         if (lead) leads.push(lead);
+        // Every block before this swap's has been read, so the book has got at least this far.
+        book.throughTs = Math.max(book.throughTs, swap.ts);
       }
     }
     book.through = to;
   }
-  book.throughTs = Number((await client.getBlock({ blockNumber: BigInt(book.through) })).timestamp);
+  // The time decides which days are over, so it is never guessed: without an answer it stays at the last swap read.
+  book.throughTs = book.through === headNum ? Number(head.timestamp) : ((await blockTime(client, book.through)) ?? book.throughTs);
 
-  // Close the days the book has read past, checking each trader's Dojang now.
+  // Close the days the book has read past, checking each trader's Dojang now. A day with a wallet the node didn't answer
+  // about stays open for the next request, which only asks about those that are still missing.
   const closing = closable(book);
   if (closing.length > 0) {
-    const fresh = await readProfiles(client, closing.flatMap((d) => Object.keys(d.weights)));
-    Object.assign(book.profiles, fresh);
-    closeDays(book, (w) => fresh[w]?.verified ?? false);
+    const asked = Date.now();
+    const ask = new Set(closing.flatMap((day) => unanswered(book, day)));
+    const fresh = await profilesOf(client, [...ask]);
+    keepProfiles(book, fresh);
+    closeDays(
+      book,
+      (w) => {
+        const profile = ask.has(w) ? fresh[w] : book.profiles[w];
+        return profile && !profile.unknown ? profile.verified : undefined;
+      },
+      asked,
+    );
+    for (const day of closable(book)) {
+      const missing = unanswered(book, day).length;
+      console.error("[points]", `${day.day} stays open: no answer about ${missing} of its ${Object.keys(day.weights).length} wallets`);
+    }
   }
+  trimBook(book);
 
   // Names and Dojangs for the boards: today's traders and everyone with points, missing ones first.
   const now = Date.now();
-  const wanted = new Set([...book.open.flatMap((d) => Object.keys(d.weights)), ...book.days.flatMap((d) => Object.keys(d.points))]);
-  const stale = [...wanted]
+  const stale = [...shownWallets(book)]
     .filter((w) => !book.profiles[w] || now - book.profiles[w]!.at > PROFILE_TTL_MS)
     .sort((a, b) => (book.profiles[a]?.at ?? 0) - (book.profiles[b]?.at ?? 0))
     .slice(0, PROFILE_BATCH);
-  Object.assign(book.profiles, await readProfiles(client, stale));
+  keepProfiles(book, await profilesOf(client, stale));
 
   book.updatedAt = Date.now();
   return book;
 }
 
-/** Each log's block time: from the log when the node includes it, else read once per block. */
-export async function blockTimes(client: ReturnType<typeof giwa>, logs: { blockNumber: bigint; blockTimestamp?: bigint | null }[]) {
-  const times = new Map<bigint, number>();
-  for (const l of logs) if (l.blockTimestamp != null) times.set(l.blockNumber, Number(l.blockTimestamp));
-  const missing = [...new Set(logs.map((l) => l.blockNumber).filter((n) => !times.has(n)))];
-  const blocks = await Promise.all(missing.map((blockNumber) => client.getBlock({ blockNumber })));
-  for (const b of blocks) times.set(b.number, Number(b.timestamp));
-  return times;
+/** Wallets' Dojangs and names. When the read fails outright nobody gets an answer, and the book keeps what it had. */
+const profilesOf = (client: ReturnType<typeof giwa>, wallets: string[]) =>
+  readProfiles(client, wallets).catch((e: unknown): Record<string, Profile> => {
+    console.error("[points]", "couldn't read Dojangs and names:", e instanceof Error ? e.message.split("\n")[0] : e);
+    return {};
+  });
+
+/**
+ * Every swap between two blocks that can count, as the points see it and in chain order: who led a buy depends on what
+ * came before it. `to` is the block it got to (blocks.ts).
+ */
+async function readSwaps(client: ReturnType<typeof giwa>, book: PointsFile, pools: Address[], passers: ReadonlySet<string>, from: number, to: number) {
+  const ranges = Array.from({ length: Math.ceil((to - from + 1) / SPAN) }, (_, i) => [from + i * SPAN, Math.min(to, from + (i + 1) * SPAN - 1)]);
+  const logs = (
+    await Promise.all(
+      ranges.flatMap(([a, b]) =>
+        chunks(pools, 500).map((address) => client.getLogs({ address, event: swapEvent, fromBlock: BigInt(a!), toBlock: BigInt(b!), strict: true })),
+      ),
+    )
+  ).flat();
+  const swaps = logs.flatMap((log) => {
+    const pool = book.pools[log.address.toLowerCase()];
+    if (!pool) return [];
+    const { recipient, amount0, amount1 } = log.args;
+    const [weth, coin] = pool.wethIs0 ? [amount0, amount1] : [amount1, amount0];
+    // The pool paying the coin out is someone buying it.
+    return [{ ...log, pool, recipient, eth: Number(formatEther(weth < 0n ? -weth : weth)), buy: coin < 0n }];
+  });
+  const facts = await swapFacts(
+    client,
+    swaps.filter((s) => s.eth >= MIN_TRADE_ETH),
+    // Only a buy, or a trade a router took the output of, says too little without its sender.
+    (s) => s.buy || passers.has(s.recipient.toLowerCase()),
+    to,
+  );
+  return {
+    to: facts.to,
+    swaps: facts.swaps.flatMap(({ log: { pool, recipient, eth, buy }, time, sender }): ScoredSwap[] => {
+      const credit = creditOf({ recipient, buy }, sender, passers);
+      return credit ? [{ ...credit, creator: pool.creator, eth, ts: time, token: pool.token, buy }] : [];
+    }),
+  };
 }
 
 const chunks = <T,>(list: T[], size: number) => Array.from({ length: Math.ceil(list.length / size) }, (_, i) => list.slice(i * size, (i + 1) * size));

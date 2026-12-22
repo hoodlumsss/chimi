@@ -1,8 +1,14 @@
 /*
- * Who sold, when a sale is paid out in ETH. Such a sale is addressed to the router, which unwraps the pool's
- * wrapped ETH and passes it on, so the pool's Swap log names the router as both sender and recipient. The seller
- * is the wallet whose coins went into the pool in that same transaction, which the coin's Transfer log records.
- * This file imports nothing, so the rules can be tested on their own.
+ * Whose trade a swap is. A Swap log names who the pool paid, and that isn't always who traded. This file imports
+ * nothing, so the rules can be tested on their own.
+ *
+ * - A sale paid out in ETH is addressed to the router, which unwraps the pool's wrapped ETH and passes it on, so the
+ *   log names the router as both sender and recipient. The seller is the wallet whose coins went into the pool in that
+ *   same transaction, which the coin's Transfer log records.
+ * - A buy can be paid to any address the sender likes. It is a wallet's own only when that wallet sent the transaction;
+ *   otherwise the wallet received the coins, and nobody should read it as that wallet's choice. A wallet app that
+ *   sends through a relayer (a smart account) has the relayer as its sender, so its buys read as received too: the
+ *   chain gives no cheap way to tell the two apart, and a buy nobody made is worse than one that says less.
  */
 
 type Hex = `0x${string}`;
@@ -56,4 +62,47 @@ export function nameSellers<S extends Sale>(unnamed: Unnamed<S>[], sellers: Map<
     const seller = sellers.get(sellKey(swap.tx, pool, swap.tokenAmount));
     if (seller) swap.recipient = seller;
   }
+}
+
+/**
+ * Whose trade this is, lowercase. `passers` are the contracts that take a swap's output only to hand it on (routers,
+ * position managers): what they took is the trade of whoever sent the transaction. Undefined when that isn't known.
+ */
+export function creditOf(
+  swap: { recipient: string; buy: boolean },
+  sender: string | undefined,
+  passers: ReadonlySet<string>,
+): { wallet: string; received?: true } | undefined {
+  const recipient = swap.recipient.toLowerCase();
+  const from = sender?.toLowerCase();
+  if (passers.has(recipient)) return from ? { wallet: from } : undefined;
+  if (!swap.buy) return { wallet: recipient };
+  if (!from) return undefined;
+  return from === recipient ? { wallet: recipient } : { wallet: recipient, received: true };
+}
+
+/** One trade's name everywhere: its transaction and its place in the block. */
+export const tradeKey = (tx: string, index: number | undefined) => `${tx.toLowerCase()}:${index ?? 0}`;
+
+/** The buys someone else sent, as the server's trade record has seen them: every one between the two blocks. */
+export type ReceivedList = { from: number; through: number; keys: string[] };
+
+/**
+ * What can be said about these buys: which were `received`, and which transactions still have to be looked up (`ask`).
+ * The server's list answers for every block it covers; for the rest it takes the transaction's sender, by hash.
+ */
+export function sortBuys<S extends { tx: string; index?: number; block: bigint; recipient: string }>(
+  buys: readonly S[],
+  list: ReceivedList | undefined,
+  senders: ReadonlyMap<string, string>,
+): { received: S[]; ask: S[] } {
+  const keys = new Set(list?.keys);
+  const received: S[] = [];
+  const ask: S[] = [];
+  for (const swap of buys) {
+    const from = senders.get(swap.tx.toLowerCase());
+    if (keys.has(tradeKey(swap.tx, swap.index)) || (from !== undefined && from !== swap.recipient.toLowerCase())) received.push(swap);
+    else if (from === undefined && !(list && swap.block >= BigInt(list.from) && swap.block <= BigInt(list.through))) ask.push(swap);
+  }
+  return { received, ask };
 }

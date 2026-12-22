@@ -1,3 +1,4 @@
+import { SIGNED_ON } from "@/lib/chimi/signed-on";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { PASS_TTL_MS, checkPass, cleanText, commentMessage, likePassMessage, type Comment, type CommentsView, type SignedAction } from "@/lib/chimi/comment-rules";
 import { useChimi } from "@/components/chimi/provider";
@@ -28,7 +29,8 @@ function savedPass(wallet: string): Pass | null {
   }
 }
 
-function forgetPass(wallet: string) {
+/** Drops this browser's like pass for a wallet: when the server refuses it, and on Disconnect. */
+export function forgetPass(wallet: string) {
   try {
     localStorage.removeItem(passKey(wallet));
   } catch {
@@ -40,7 +42,7 @@ async function passFor(wallet: string, sign: (message: string) => Promise<string
   const saved = savedPass(wallet);
   if (saved) return saved;
   const until = Math.floor((Date.now() + PASS_TTL_MS) / 1000) * 1000;
-  const pass = { until, signature: await sign(likePassMessage(wallet, until)) };
+  const pass = { until, signature: await sign(likePassMessage(wallet, until, SIGNED_ON)) };
   try {
     localStorage.setItem(passKey(wallet), JSON.stringify(pass));
   } catch {
@@ -112,7 +114,7 @@ function useSignedSend() {
       try {
         who = account ?? (await connect())?.who;
         if (!who) throw new Error("Connect a wallet first.");
-        signature = await signMessage(commentMessage(action, key, who, time));
+        signature = await signMessage(commentMessage(action, key, who, time, SIGNED_ON));
       } catch (e) {
         if (cancelled(e)) return { ok: false, error: "You cancelled the signature.", cancelled: true };
         return { ok: false, error: e instanceof Error && /No wallet|Connect/.test(e.message) ? e.message : "Your wallet couldn't sign the message." };

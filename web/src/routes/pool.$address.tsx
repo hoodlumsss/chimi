@@ -1,11 +1,12 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { type Address } from "viem";
 import { erc20Abi, giwaChain } from "@/lib/chimi/chain";
 import { publicClient } from "@/lib/chimi/client";
 import { ago, compactCount, ethText } from "@/lib/chimi/format";
-import { fetchSwaps, useEthUsd } from "@/lib/chimi/live";
+import { fetchSwaps, useEthUsd, useSwaps } from "@/lib/chimi/live";
 import { feeLabel, fmt, loadCoin, shortAddr, wethPerToken, type Coin, type PoolSwap } from "@/lib/chimi/market";
+import { usePoolPrice } from "@/lib/chimi/quote";
 import { useTokenProfile } from "@/lib/chimi/token-image";
 import { tickFromSqrtPriceX96, tokensPerEthFromTick } from "@/lib/chimi/range";
 import { AreaChart, BarChart, type ChartPoint } from "@/components/chimi/charts";
@@ -29,9 +30,12 @@ function PoolPage() {
   const { address } = Route.useParams();
   const { coins, deployment, account, connect, loading } = useChimi();
   const listed = coins.find((coin) => !coin.preview && coin.token.toLowerCase() === address.toLowerCase());
-  const [coin, setCoin] = useState<Coin | null>(listed ?? null);
+  const [found, setFound] = useState<Coin | null>(listed ?? null);
   const [missing, setMissing] = useState(false);
-  const [swaps, setSwaps] = useState<PoolSwap[]>();
+  // From the trades every page shares, so they follow what others do here too.
+  const [swapsFailed, setSwapsFailed] = useState(false);
+  const { byPool } = useSwaps(found ? [found] : []);
+  const swaps: PoolSwap[] | undefined = (found && byPool[found.pool.toLowerCase()]) ?? (swapsFailed ? [] : undefined);
   const ethUsd = useEthUsd();
   const [wethBal, setWethBal] = useState<bigint>(0n);
   const [tokenBal, setTokenBal] = useState<bigint>(0n);
@@ -41,21 +45,24 @@ function PoolPage() {
   const [tf, setTf] = useState<"1D" | "1W" | "All">("1D");
   const [hover, setHover] = useState(-1);
   const [hoverPrice, setHoverPrice] = useState<ChartPoint | null>(null);
+  // The coin list's price is from when the site loaded; a position is paired and protected from this one.
+  const { sqrt, take } = usePoolPrice(found?.preview ? undefined : found?.pool, reload);
+  const coin = useMemo(() => (found && sqrt && sqrt !== found.sqrtPriceX96 ? { ...found, sqrtPriceX96: sqrt } : found), [found, sqrt]);
   const image = useTokenProfile(coin?.token)?.image;
 
   useEffect(() => {
     if (listed) {
-      setCoin(listed);
+      setFound(listed);
       setMissing(false);
       return;
     }
     if (!deployment || loading) return;
     let cancel = false;
     void loadCoin(deployment, address as Address)
-      .then((found) => {
+      .then((loaded) => {
         if (cancel) return;
-        setCoin(found);
-        setMissing(!found);
+        setFound(loaded);
+        setMissing(!loaded);
       })
       .catch(() => {
         if (!cancel) setMissing(true);
@@ -66,26 +73,36 @@ function PoolPage() {
   }, [address, deployment, listed, loading]);
 
   useEffect(() => {
-    if (!coin || !deployment) return;
+    if (!found || !deployment) return;
     let cancel = false;
     void Promise.all([
-      publicClient.readContract({ address: deployment.weth, abi: erc20Abi, functionName: "balanceOf", args: [coin.pool] }),
-      publicClient.readContract({ address: coin.token, abi: erc20Abi, functionName: "balanceOf", args: [coin.pool] }),
-      fetchSwaps(coin, reload > 0),
+      publicClient.readContract({ address: deployment.weth, abi: erc20Abi, functionName: "balanceOf", args: [found.pool] }),
+      publicClient.readContract({ address: found.token, abi: erc20Abi, functionName: "balanceOf", args: [found.pool] }),
     ])
-      .then(([weth, token, rows]) => {
+      .then(([weth, token]) => {
         if (cancel) return;
         setWethBal(weth);
         setTokenBal(token);
-        setSwaps(rows);
       })
-      .catch(() => {
-        if (!cancel) setSwaps((prev) => prev ?? []);
-      });
+      .catch(() => undefined);
     return () => {
       cancel = true;
     };
-  }, [coin, deployment, reload]);
+    // What the pool holds changes with every trade, and so does its price.
+  }, [found, deployment, reload, sqrt]);
+
+  // All of the trades are read again only when the page opens and after something is done here.
+  useEffect(() => {
+    if (!found || !deployment) return;
+    let cancel = false;
+    setSwapsFailed(false);
+    void fetchSwaps(found, reload > 0).catch(() => {
+      if (!cancel) setSwapsFailed(true);
+    });
+    return () => {
+      cancel = true;
+    };
+  }, [found, deployment, reload]);
 
   // "#new" opens the position screen, whether the page loads with it or a link adds it later.
   useEffect(() => {
@@ -181,6 +198,7 @@ function PoolPage() {
           history.replaceState(null, "", window.location.pathname);
         }}
         onChanged={() => setReload((n) => n + 1)}
+        onPrice={take}
       />
     );
   }
@@ -332,7 +350,8 @@ function PoolPage() {
               .map((swap) => (
                 <div key={`${swap.tx}:${swap.index ?? 0}`} className={`${SWAP_GRID} row-hover num border-b border-line/70 py-3 text-sm last:border-0`}>
                   <span className="text-muted">{ago(now - swap.time)}</span>
-                  <span className={`font-semibold ${swap.buy ? "text-ok" : "text-down"}`}>{swap.buy ? "Buy" : "Sell"}</span>
+                  {/* Coins someone else bought and had paid to this wallet: it received them, it didn't buy. */}
+                  <span className={`font-semibold ${swap.received ? "text-muted max-sm:text-[11px]" : swap.buy ? "text-ok" : "text-down"}`}>{swap.received ? "Received" : swap.buy ? "Buy" : "Sell"}</span>
                   <span className="text-right">{ethText(Number(swap.ethAmount) / 1e18)}</span>
                   <span className="truncate text-right">{compactCount(Number(swap.tokenAmount) / 1e18)}</span>
                   <span className="hidden min-w-0 justify-end text-muted sm:flex">
@@ -350,7 +369,7 @@ function PoolPage() {
   );
 }
 
-const SWAP_GRID = "grid items-center gap-3 px-5 sm:px-6 grid-cols-[2.5rem_2.5rem_minmax(0,1fr)_minmax(0,1fr)_1rem] sm:grid-cols-[4rem_3.5rem_minmax(0,1fr)_minmax(0,1fr)_9rem_1rem]";
+const SWAP_GRID = "grid items-center gap-3 px-5 sm:px-6 grid-cols-[2.5rem_3rem_minmax(0,1fr)_minmax(0,1fr)_1rem] sm:grid-cols-[4rem_4rem_minmax(0,1fr)_minmax(0,1fr)_9rem_1rem]";
 
 function Big({ label, value, tone = "" }: { label: string; value: ReactNode; tone?: string }) {
   return (

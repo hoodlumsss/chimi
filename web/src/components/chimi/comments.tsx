@@ -1,5 +1,5 @@
 import { Link } from "@tanstack/react-router";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import type { Address } from "viem";
 import { timelineOf, type ActivityTrade, type TradeRun } from "@/lib/chimi/activity-rules";
 import { erc20Abi, giwaChain } from "@/lib/chimi/chain";
@@ -15,7 +15,7 @@ import { shortWallet, useMyProfile, usePoints, useProfiles } from "@/lib/chimi/r
 import { IconChevronDown, IconExternal, IconHeart, IconReply } from "@/components/chimi/icons";
 import { useChimi } from "@/components/chimi/provider";
 import { toast } from "@/components/chimi/toast";
-import { Blockie, Empty, TraderLink } from "@/components/chimi/ui";
+import { Blockie, Empty, TraderLink, deed, deedTone } from "@/components/chimi/ui";
 
 const explorer = giwaChain.blockExplorers.default.url;
 
@@ -105,7 +105,7 @@ export function Comments({
   const trades: ActivityTrade[] = useMemo(
     () =>
       withTrades
-        ? (swaps ?? []).map((s) => ({ key: `${s.tx}:${s.index ?? 0}`, time: s.time, wallet: s.recipient.toLowerCase(), buy: s.buy, eth: Number(s.ethAmount) / 1e18, tokens: Number(s.tokenAmount) / 1e18, tx: s.tx }))
+        ? (swaps ?? []).map((s) => ({ key: `${s.tx}:${s.index ?? 0}`, time: s.time, wallet: s.recipient.toLowerCase(), buy: s.buy, eth: Number(s.ethAmount) / 1e18, tokens: Number(s.tokenAmount) / 1e18, tx: s.tx, received: s.received }))
         : [],
     [withTrades, swaps],
   );
@@ -135,7 +135,7 @@ export function Comments({
   // Who has ever bought: the trade record, plus the buys this page has read itself (the record runs minutes behind).
   const bought = useMemo(() => {
     const set = new Set(view?.bought ?? []);
-    for (const s of swaps ?? []) if (s.buy) set.add(s.recipient.toLowerCase());
+    for (const s of swaps ?? []) if (s.buy && !s.received) set.add(s.recipient.toLowerCase());
     return set;
   }, [view?.bought, swaps]);
   const me = account?.toLowerCase();
@@ -238,9 +238,9 @@ export function Comments({
             <Blockie address={single.wallet} size={18} />
             <span className="truncate font-medium text-fg/85">{nameOf(profiles, single.wallet)}</span>
           </Link>
-          <span className={`shrink-0 font-medium ${single.buy ? "text-ok" : "text-down"}`}>{single.buy ? "bought" : "sold"}</span>
+          <span className={`shrink-0 font-medium ${deedTone(single)}`}>{deed(single)}</span>
           <span className="min-w-0 truncate">
-            {compactCount(single.tokens)} {coin.symbol} for {ethText(single.eth)} ETH
+            {compactCount(single.tokens)} {coin.symbol} {single.received ? "worth" : "for"} {ethText(single.eth)} ETH
           </span>
           <a href={`${explorer}/tx/${single.tx}`} target="_blank" rel="noreferrer" title="Transaction on the explorer" className="ml-auto flex shrink-0 items-center gap-1.5 text-faint hover:text-fg">
             {ago(now / 1000 - single.time)}
@@ -249,7 +249,11 @@ export function Comments({
         </li>
       );
     }
-    const mixed = entry.buys > 0 && entry.sells > 0;
+    const kinds = [
+      { count: entry.buys, one: "buy", many: "buys", tone: "text-ok" },
+      { count: entry.sells, one: "sale", many: "sales", tone: "text-down" },
+      { count: entry.received, one: "received", many: "received", tone: "text-muted" },
+    ].filter((k) => k.count > 0);
     return (
       <li key={entry.key} className="border-b border-line/70 last:border-0">
         <button
@@ -275,12 +279,17 @@ export function Comments({
             {" · "}
             {ethText(entry.eth)} ETH
             {" · "}
-            {mixed ? (
-              <>
-                <span className="text-ok">{entry.buys} {entry.buys === 1 ? "buy" : "buys"}</span>, <span className="text-down">{entry.sells} {entry.sells === 1 ? "sale" : "sales"}</span>
-              </>
+            {kinds.length > 1 ? (
+              kinds.map((k, i) => (
+                <Fragment key={k.one}>
+                  {i > 0 ? ", " : null}
+                  <span className={k.tone}>
+                    {k.count} {k.count === 1 ? k.one : k.many}
+                  </span>
+                </Fragment>
+              ))
             ) : (
-              <span className={entry.buys > 0 ? "text-ok" : "text-down"}>{entry.buys > 0 ? "all buys" : "all sales"}</span>
+              <span className={kinds[0]?.tone}>all {kinds[0]?.many}</span>
             )}
           </span>
           <span className="ml-auto flex shrink-0 items-center gap-1.5 text-faint">
@@ -296,8 +305,8 @@ export function Comments({
                   <Blockie address={t.wallet} size={16} />
                   <span className="truncate text-fg/85">{nameOf(profiles, t.wallet)}</span>
                 </Link>
-                <span className={`shrink-0 font-medium ${t.buy ? "text-ok" : "text-down"}`}>{t.buy ? "Buy" : "Sell"}</span>
-                <span className="w-28 shrink-0 text-right whitespace-nowrap text-fg/85">{ethText(t.eth)} ETH</span>
+                <span className={`shrink-0 font-medium ${t.received ? "max-sm:text-[11px]" : ""} ${deedTone(t)}`}>{t.received ? "Received" : t.buy ? "Buy" : "Sell"}</span>
+                <span className="min-w-20 shrink-0 sm:w-28 text-right whitespace-nowrap text-fg/85">{ethText(t.eth)} ETH</span>
                 <a href={`${explorer}/tx/${t.tx}`} target="_blank" rel="noreferrer" title="Transaction on the explorer" className="w-8 shrink-0 text-right text-faint hover:text-fg">
                   {ago(now / 1000 - t.time)}
                 </a>
@@ -406,8 +415,8 @@ function Composer({ symbol, thread, replyTo, replyName, onDone }: { symbol: stri
   const count = [...clean].length;
   const problem = clean ? checkText(clean) : null;
   const posting = thread.pending === (replyTo ? `reply:${replyTo}` : "post");
-  // Known for sure to have no Dojang. While that is still being read, the server decides.
-  const noDojang = !!account && profile !== null && !profile.verified;
+  // Known for sure to have no Dojang. While that is still being read, or couldn't be, the server decides.
+  const noDojang = !!account && profile !== null && !profile.verified && !profile.unknown;
 
   // An answer's box opens ready to type in.
   useEffect(() => {

@@ -3,17 +3,20 @@ import { useState, type ReactNode } from "react";
 import { DOJANG_URL } from "@/lib/chimi/identity";
 import { shortAddr } from "@/lib/chimi/market";
 import { NETWORK } from "@/lib/chimi/network";
-import { ordinal, PERKS, shareText } from "@/lib/chimi/waitlist-rules";
+import { ordinal, PERKS, shareText, shortEmail } from "@/lib/chimi/waitlist-rules";
 import { useWaitlist } from "@/lib/chimi/waitlist";
 import { IconArrowRight, IconCheck, IconExternal, IconHouse, IconPoints, IconWallet, IconX } from "@/components/chimi/icons";
+import { CHIMI_X } from "@/components/chimi/shell";
 import { Note } from "@/components/chimi/ui";
 import { pageMeta } from "@/lib/chimi/share-rules";
 
 /*
  * The mainnet waitlist. Chimi runs on GIWA Sepolia until GIWA mainnet opens. You join here with an email or a wallet
  * address (nothing to sign, no gas): a wallet gets the perks on mainnet (PERKS in lib/chimi/waitlist-rules.ts), an
- * email is told when mainnet opens. The roof carries the pitch, the count and the join; under it what joining gets
- * you, what to do meanwhile, and the plain answers.
+ * email is told when mainnet opens. A wallet hears its place when it joins and this browser remembers it; an email, or
+ * a wallet that joined elsewhere, sees that it's on the list, without a number (emails that joined before emails had a
+ * list of their own keep the place this browser remembers). The roof carries the pitch, the count
+ * and the join; under it what joining gets you, what to do meanwhile, and the plain answers.
  */
 
 export const Route = createFileRoute("/mainnet")({
@@ -21,24 +24,33 @@ export const Route = createFileRoute("/mainnet")({
   component: MainnetPage,
 });
 
-const FAQ: [q: string, a: string][] = [
+const FAQ: [q: string, a: ReactNode][] = [
   ["Does joining cost anything?", "No. Type your email or your wallet address and you're on. There's nothing to sign and no transaction, so no gas."],
   ["Email or wallet?", "Either. The OG seal and the points boost go to wallets, so join with your wallet to get them. With an email, we'll write to you when mainnet opens, and use it for nothing else."],
   ["Do I need a Dojang?", "Not to join. Points on Chimi only go to wallets with a GIWA Dojang, on mainnet as now, so the points boost needs one."],
   ["When does mainnet open?", "When GIWA opens its mainnet. GIWA hasn't announced a date; the waitlist hears first."],
-  ["Can I lose my place?", "No. Your place is the order you joined in, and it doesn't change."],
+  ["Can I lose my place?", "No. A wallet's place is the order it joined in, and it doesn't change. We tell you the number once, when the wallet joins, and only that browser remembers it. An email that joins now doesn't get one; emails that joined earlier keep theirs."],
+  [
+    "Can I leave the list?",
+    <>
+      Yes. Message us on X,{" "}
+      <a href={CHIMI_X} target="_blank" rel="noopener noreferrer" className="text-fg underline decoration-line underline-offset-3 hover:text-gold">
+        @chimi_giwa
+      </a>
+      , and we’ll take your email or wallet off.
+    </>,
+  ],
 ];
 
 function MainnetPage() {
-  const { status, joined, hasWallet, joining, error, join, account } = useWaitlist();
+  const { status, joined, email, hasWallet, joining, error, join, forgetEmail, account } = useWaitlist();
   const [value, setValue] = useState("");
   // Joined already, and adding an email or another wallet.
   const [adding, setAdding] = useState(false);
-  const entry = joined?.entry ?? null;
   const closed = status?.open === false;
   const count = status?.count;
   const origin = typeof window === "undefined" ? "https://www.chimi.club" : window.location.origin;
-  const share = entry ? `https://x.com/intent/post?text=${encodeURIComponent(shareText(entry.position))}&url=${encodeURIComponent(`${origin}/mainnet`)}` : "";
+  const share = `https://x.com/intent/post?text=${encodeURIComponent(shareText(joined?.entry?.position ?? null))}&url=${encodeURIComponent(`${origin}/mainnet`)}`;
 
   if (!NETWORK.testnet) {
     return (
@@ -82,37 +94,55 @@ function MainnetPage() {
                   <div className="mt-5 flex flex-wrap items-center gap-2">
                     <span className="btn btn-light pointer-events-none">
                       <IconCheck size={16} />
-                      You’re {ordinal(joined.entry.position)} through the gate
+                      {joined.entry ? `You’re ${ordinal(joined.entry.position)} through the gate` : "You’re on the list"}
                     </span>
                     <a href={share} target="_blank" rel="noopener noreferrer" className="btn btn-glass">
                       <IconX size={14} />
                       Share on X
                     </a>
                   </div>
-                  <p className="mt-2.5 text-[13px] text-fg/60">
-                    Joined {new Date(joined.entry.at).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })} with{" "}
-                    <span className={joined.kind === "wallet" ? "num" : undefined}>{joined.kind === "wallet" ? shortAddr(joined.contact) : joined.contact}</span>. Your place doesn’t change.
-                  </p>
-                  {hasWallet ? (
-                    <button type="button" onClick={() => setAdding(true)} className="waitlist-link mt-1.5 text-[13px] text-fg/60">
-                      Add an email or another wallet
-                    </button>
-                  ) : (
-                    <p className="mt-1.5 text-[13px] text-fg/75">
-                      We’ll email you when mainnet opens. The OG seal and points boost go to wallets:{" "}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setAdding(true);
-                          if (account) setValue(account);
-                        }}
-                        className="waitlist-link font-semibold text-fg"
-                      >
-                        add your wallet
+                  <div className="mt-3 grid justify-items-start gap-1.5 text-[13px] text-fg/75">
+                    {joined.entry || joined.kind === "wallet" ? (
+                      <p className="text-fg/60">
+                        {joined.entry ? `Joined ${new Date(joined.entry.at).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}` : "Joined"}
+                        {joined.kind === "wallet" ? (
+                          <>
+                            {" "}
+                            with <span className="num">{shortAddr(joined.contact)}</span>
+                          </>
+                        ) : null}
+                        . {joined.entry ? "Your place doesn’t change." : "We tell a wallet its place once, when it joins. It doesn’t change."}
+                      </p>
+                    ) : null}
+                    {email ? (
+                      <p>
+                        We’ll email {shortEmail(email)} when mainnet opens.{" "}
+                        <button type="button" onClick={forgetEmail} className="waitlist-link text-fg/60" title="Clears this email from this browser. It stays on the list.">
+                          Not you?
+                        </button>
+                      </p>
+                    ) : null}
+                    {hasWallet ? (
+                      <button type="button" onClick={() => setAdding(true)} className="waitlist-link text-fg/60">
+                        Add an email or another wallet
                       </button>
-                      .
-                    </p>
-                  )}
+                    ) : (
+                      <p>
+                        The OG seal and points boost go to wallets:{" "}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAdding(true);
+                            if (account) setValue(account);
+                          }}
+                          className="waitlist-link font-semibold text-fg"
+                        >
+                          add your wallet
+                        </button>
+                        .
+                      </p>
+                    )}
+                  </div>
                 </>
               ) : (
                 <form

@@ -1,31 +1,44 @@
 /**
  * GET /api/houses: every house, membership, lock and waiting request (public; the pages add up points themselves).
  * POST /api/houses: one signed change, { wallet, action, time, signature } (rules in lib/chimi/house-rules.ts). A request
- * to join tells the head in their inbox; accepting or turning it down tells the wallet that asked.
+ * to join tells the head in their inbox until it is settled; being let in tells the wallet that asked. Being turned down
+ * doesn't: inboxes are public, so that wallet's own browser notices instead (useEndedRequest in lib/chimi/rewards.ts).
  *
  * Needs the project's Upstash Redis (KV_REST_API_URL / KV_REST_API_TOKEN) to change anything. CHIMI_ADMIN_TOKEN lets
  * the operator close a house with that bearer token: POST { admin: "close", tag }.
  */
+import { SIGNED_ON } from "@/lib/chimi/signed-on";
+import { RELOAD_AND_SIGN } from "@/lib/chimi/signed-on-rules";
 import { createFileRoute } from "@tanstack/react-router";
 import { isAddress, isHex, recoverMessageAddress } from "viem";
 import { readProfiles } from "@/lib/chimi/identity";
 import {
   applyAction,
+  askedKey,
+  closeHouse,
   currentStint,
   emptyHouses,
   houseMessage,
-  INKS,
+  isLook,
+  publicHouses,
   requestOf,
-  SEALS,
+  settledAsks,
   SIGNATURE_TTL_MS,
   type HouseAction,
+  type HousesDoc,
   type HousesState,
+  type Ink,
+  type Seal,
 } from "@/lib/chimi/house-rules";
-import { tell } from "@/server/inbox";
+import { dojangCheck, type DojangCheck } from "@/lib/chimi/known-profile-rules";
+import { signedOnce, type Refusal } from "@/lib/chimi/last-action-rules";
+import { refuseUnlessAdmin } from "@/server/admin";
+import { tell, untell } from "@/server/inbox";
+import { isOwnPicture } from "@/server/own-picture";
 import { giwa } from "@/server/points";
-import { docStore, json, rateLimited } from "@/server/store";
+import { WRITE_TRIES, docStore, json, rateLimited, writePause } from "@/server/store";
 
-const store = () => docStore<HousesState>("chimi:houses:v1");
+const store = () => docStore<HousesDoc>("chimi:houses:v1");
 
 export const Route = createFileRoute("/api/houses")({
   server: {
@@ -34,7 +47,7 @@ export const Route = createFileRoute("/api/houses")({
         try {
           const s = store();
           const { doc } = await s.load();
-          return json({ state: doc ?? emptyHouses(), writable: s.writable }, 200, { "cache-control": "public, max-age=5" });
+          return json({ state: publicHouses(doc ?? emptyHouses()), writable: s.writable }, 200, { "cache-control": "public, max-age=5" });
         } catch (e) {
           console.error("[houses]", e instanceof Error ? e.message : e);
           return json({ error: "houses unavailable" }, 503);
@@ -53,7 +66,7 @@ function asAction(a: unknown): HouseAction | null {
   const str = (k: string) => (typeof o[k] === "string" ? (o[k] as string) : null);
   const seal = str("seal");
   const ink = str("ink");
-  const look = seal !== null && seal in SEALS && ink !== null && ink in INKS ? { seal: seal as keyof typeof SEALS, ink: ink as keyof typeof INKS } : null;
+  const look = seal !== null && ink !== null && isLook(seal, ink) ? { seal: seal as Seal, ink: ink as Ink } : null;
   // A picture is a URL or null for none; anything else is refused rather than read as none.
   if (o.image !== undefined && o.image !== null && typeof o.image !== "string") return null;
   const image = (o.image ?? null) as string | null;
@@ -95,83 +108,75 @@ async function post(request: Request) {
 
   // Operator: close a house (abuse, impersonation).
   if (body.admin !== undefined) {
-    const token = process.env.CHIMI_ADMIN_TOKEN;
-    if (!token || request.headers.get("authorization") !== `Bearer ${token}`) return json({ error: "forbidden" }, 403);
+    const refused = await refuseUnlessAdmin(request);
+    if (refused) return refused;
     if (body.admin !== "close" || typeof body.tag !== "string") return json({ error: "invalid request" }, 400);
     const tag = body.tag;
-    const closed = await commit(s, (state) => {
-      if (!state.houses[tag] || state.houses[tag]!.closedAt) return { error: "no such house", status: 404 };
-      const next = structuredClone(state);
-      const now = Date.now();
-      next.houses[tag]!.closedAt = now;
-      for (const st of next.stints) if (st.tag === tag && st.to === null) st.to = now;
-      return { state: next };
+    const closed = await commit(s, (doc) => {
+      const out = closeHouse(doc, tag, Date.now());
+      return "error" in out ? out : out.state;
     });
-    return closed.response;
+    if ("error" in closed) return json({ error: closed.error }, closed.status);
+    await tellAbout(null, closed.before, closed.after);
+    return json({ state: publicHouses(closed.after), writable: true });
   }
 
   const action = asAction(body.action);
-  if (typeof body.wallet !== "string" || !isAddress(body.wallet) || !action || typeof body.time !== "number") {
+  if (typeof body.wallet !== "string" || !isAddress(body.wallet) || !action || typeof body.time !== "number" || !Number.isSafeInteger(body.time)) {
     return json({ error: "invalid request" }, 400);
   }
   if (typeof body.signature !== "string" || !isHex(body.signature)) return json({ error: "invalid signature" }, 400);
   const wallet = body.wallet.toLowerCase();
   const time = body.time;
   if (Math.abs(Date.now() - time) > SIGNATURE_TTL_MS) return json({ error: "That signature has expired. Try again." }, 401);
-  const signer = await recoverMessageAddress({ message: houseMessage(action, wallet, time), signature: body.signature }).catch(() => null);
-  if (signer?.toLowerCase() !== wallet) return json({ error: "The signature doesn't match the wallet." }, 401);
+  const signer = await recoverMessageAddress({ message: houseMessage(action, wallet, time, SIGNED_ON), signature: body.signature }).catch(() => null);
+  if (signer?.toLowerCase() !== wallet) return json({ error: RELOAD_AND_SIGN }, 401);
 
   // Only founding and joining need a Dojang, checked on the chain at the moment of the change.
-  let verified = false;
-  if (action.type === "found" || action.type === "join") {
-    try {
-      verified = (await readProfiles(giwa(), [wallet]))[wallet]?.verified ?? false;
-    } catch {
-      return json({ error: "Couldn't reach GIWA to check your Dojang. Try again." }, 503);
-    }
-  }
-  let before: HousesState | null = null;
-  const res = await commit(s, (state) => {
-    // A wallet's changes must come in time order, so a signature can't be replayed.
-    if ((state.lastAction[wallet] ?? 0) >= time) return { error: "That signature was already used.", status: 409 };
-    const out = applyAction(state, wallet, action, Date.now(), { verified });
-    if ("state" in out) {
-      out.state.lastAction[wallet] = time;
-      before = state;
-    }
-    return out;
-  });
-  if (res.ok && before) await tellAbout(action, wallet, before, res.state).catch((e) => console.error("[houses] inbox", e instanceof Error ? e.message : e));
-  return res.response;
+  let dojang: DojangCheck = { verified: false };
+  if (action.type === "found" || action.type === "join") dojang = dojangCheck(await readProfiles(giwa(), [wallet]).then((read) => read[wallet], () => undefined));
+  const foreignPicture = (action.type === "found" || action.type === "seal") && !!action.image && !isOwnPicture(action.image);
+
+  const done = await commit(s, (doc) =>
+    signedOnce(doc, { wallet, time }, Date.now(), SIGNATURE_TTL_MS, (current) => {
+      const out = applyAction(current, wallet, action, Date.now(), { ...dojang, foreignPicture });
+      return "error" in out ? out : out.state;
+    }),
+  );
+  if ("error" in done) return json({ error: done.error }, done.status);
+  if (done.after !== done.before) await tellAbout({ action, wallet }, done.before, done.after);
+  return json({ state: publicHouses(done.after), writable: true });
 }
 
-/** Inbox notes for requests: the head hears of a new one; the wallet that asked hears the answer. */
-async function tellAbout(action: HouseAction, wallet: string, before: HousesState, after: HousesState) {
+/**
+ * Inbox notes for requests: the head hears of a new one, and stops hearing of it once it is settled; the wallet that
+ * asked hears that it was let in. `by` is absent when the operator made the change.
+ */
+async function tellAbout(by: { action: HouseAction; wallet: string } | null, before: HousesState, after: HousesState) {
+  await Promise.all(settledAsks(before, after).map(({ head, keys }) => untell(head, keys)));
+  if (!by) return;
+  const { action, wallet } = by;
   const now = Date.now();
   if (action.type === "join") {
     const asked = requestOf(after, wallet, now);
     const house = asked ? after.houses[asked.tag] : undefined;
-    if (asked && house) await tell([{ wallet: house.head, item: { kind: "house", key: `house:ask:${asked.tag}:${wallet}:${asked.at}`, time: now, from: wallet, tag: asked.tag, what: "asked" } }]);
-    return;
-  }
-  if (action.type === "accept" || action.type === "reject") {
+    if (asked && house) await tell([{ wallet: house.head, item: { kind: "house", key: askedKey(asked.tag, wallet), time: now, from: wallet, tag: asked.tag, what: "asked" } }]);
+  } else if (action.type === "accept") {
     const tag = currentStint(before, wallet)?.tag;
     const target = action.wallet.toLowerCase();
-    if (!tag) return;
-    const what = action.type === "accept" ? "accepted" : "declined";
-    await tell([{ wallet: target, item: { kind: "house", key: `house:${what}:${tag}:${target}:${now}`, time: now, from: wallet, tag, what } }]);
+    if (tag) await tell([{ wallet: target, item: { kind: "house", key: `house:accepted:${tag}:${target}:${now}`, time: now, from: wallet, tag, what: "accepted" } }]);
   }
 }
 
-type Committed = { ok: true; state: HousesState; response: Response } | { ok: false; response: Response };
-
-/** Reads, applies and writes back, again if another change landed in between. */
-async function commit(s: ReturnType<typeof store>, change: (state: HousesState) => { state: HousesState } | { error: string; status: number }): Promise<Committed> {
-  for (let attempt = 0; attempt < 4; attempt++) {
+/** Reads, applies and writes back, again if another change landed in between. The same document back means nothing to write. */
+async function commit(s: ReturnType<typeof store>, change: (doc: HousesDoc) => HousesDoc | Refusal): Promise<{ before: HousesDoc; after: HousesDoc } | Refusal> {
+  for (let attempt = 0; attempt < WRITE_TRIES; attempt++) {
+    await writePause(attempt);
     const { doc, rev } = await s.load();
-    const out = change(doc ?? emptyHouses());
-    if ("error" in out) return { ok: false, response: json({ error: out.error }, out.status) };
-    if (await s.save(out.state, rev)) return { ok: true, state: out.state, response: json({ state: out.state, writable: true }) };
+    const before = doc ?? emptyHouses();
+    const after = change(before);
+    if ("error" in after) return after;
+    if (after === before || (await s.save(after, rev))) return { before, after };
   }
-  return { ok: false, response: json({ error: "Busy. Try again." }, 503) };
+  return { error: "Busy. Try again.", status: 503 };
 }

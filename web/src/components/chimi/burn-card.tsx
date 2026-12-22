@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import type { Address } from "viem";
 import { burnerAbi, erc20Abi, flywheelAbi } from "@/lib/chimi/chain";
 import { publicClient } from "@/lib/chimi/client";
-import { periodBounds, periodOf } from "@/lib/chimi/flywheel-rules";
+import { MIN_BURN, nextRunMs, nextSweepMs, periodOf } from "@/lib/chimi/flywheel-rules";
 import { amountText, money } from "@/lib/chimi/format";
 import { useEthUsd } from "@/lib/chimi/live";
 import { useChimi } from "@/components/chimi/provider";
@@ -12,7 +12,7 @@ import { duration, useNow } from "@/components/chimi/rewards-bits";
 
 /*
  * The CHIMI burn (contracts/src/ChimiBurner.sol): 5% of the ETH fees of every coin launched since the fee choice buys
- * CHIMI and burns it, once a day at 00:10 KST. Coins launched on the 2% pools before it send their 15% here too. The
+ * CHIMI and burns it: the fees come in once a day at 00:10 KST, and each hour some of them are spent. Coins launched on the 2% pools before it send their 15% here too. The
  * totals include what the flywheel burned before, so the count is all-time. Everything is read from the contracts.
  */
 
@@ -29,11 +29,17 @@ function useBurns(me?: Address) {
   const burner = deployment?.burner;
   const fw = deployment?.flywheel;
   const [state, setState] = useState<State | null>(null);
+  /** The day whose limit the keeper has spent (server/flywheel.ts), null when it has some left. */
+  const [doneDay, setDoneDay] = useState<number | null>();
   useEffect(() => {
     if (!burner) return;
     let off = false;
     const read = async () => {
       if (document.visibilityState !== "visible") return;
+      void fetch("/api/flywheel")
+        .then((r) => (r.ok ? r.json() : null))
+        .then((body: { lastRun?: { chimiDone?: number } | null } | null) => !off && setDoneDay(body?.lastRun?.chimiDone ?? null))
+        .catch(() => !off && setDoneDay((prev) => prev ?? null));
       const base = { address: burner.address, abi: burnerAbi } as const;
       const fly = fw ? ({ address: fw.address, abi: flywheelAbi } as const) : null;
       const [burned, spent, waiting, coins, flyBurned, flySpent, flyPending, mine] = await Promise.all([
@@ -56,11 +62,8 @@ function useBurns(me?: Address) {
       clearInterval(timer);
     };
   }, [burner?.address, burner?.chimi, fw?.address, me]); // eslint-disable-line react-hooks/exhaustive-deps
-  return { burner, state };
+  return { burner, state, doneDay };
 }
-
-/** When the next burn runs: 00:10 KST, daily. */
-const nextBurnMs = (nowMs: number) => (periodBounds(periodOf(Math.floor(nowMs / 1000))).end + 600) * 1000;
 
 const chimiText = (wei: bigint) => {
   const n = Number(wei) / 1e18;
@@ -84,7 +87,7 @@ function Stat({ label, value, sub }: { label: string; value: string; sub?: strin
 export function BurnCard({ compact = false }: { compact?: boolean }) {
   const { account } = useChimi();
   const me = account as Address | undefined;
-  const { burner, state } = useBurns(me);
+  const { burner, state, doneDay } = useBurns(me);
   const ethUsd = useEthUsd();
   const now = useNow(30_000);
   if (!burner) return null;
@@ -97,7 +100,9 @@ export function BurnCard({ compact = false }: { compact?: boolean }) {
     const n = Number(wei) / 1e18;
     return `${n >= 1 ? amountText(wei, 4) : n.toLocaleString("en-US", { maximumSignificantDigits: 3, maximumFractionDigits: 18 })} ETH`;
   };
-  const untilBurn = now === null ? null : nextBurnMs(now) - now;
+  // With next to nothing waiting, or the day's limit spent, the next burn is after the next sweep of the fees.
+  const waits = !!state && (state.waiting < MIN_BURN || (now !== null && doneDay === periodOf(Math.floor(now / 1000))));
+  const untilBurn = now === null || !state || doneDay === undefined ? null : (waits ? nextSweepMs(now) : nextRunMs(now)) - now;
 
   return (
     <section className="card p-5" aria-labelledby="burn-title">
@@ -153,8 +158,8 @@ export function BurnCard({ compact = false }: { compact?: boolean }) {
 
       {compact ? null : (
         <p className="mt-3 text-xs leading-relaxed text-faint">
-          The burn buys through CHIMI’s own pool, at most 0.25 ETH a day and never below 98% of the price checked just before, and every CHIMI it gets goes to
-          the burn address.
+          The burn buys through CHIMI’s own pool a little at a time, once an hour: never more than a 200th of the pool’s ETH at once and at most 0.25 ETH a day.
+          It waits when the price has just jumped, never takes less than 98% of the price checked just before, and every CHIMI it gets goes to the burn address.
         </p>
       )}
     </section>

@@ -4,8 +4,9 @@ import { env } from "@/server/env";
 import { json } from "@/server/store";
 
 /**
- * GET /api/keeper/flywheel: the fee flywheel's daily run (server/flywheel.ts). Vercel Cron calls it at 00:10 KST with
- * `Authorization: Bearer $CRON_SECRET`; nothing else may. `?dry=1` reads and plans the run without sending anything.
+ * GET /api/keeper/flywheel: a run of the keeper (server/flywheel.ts). Vercel Cron calls it ten minutes past every hour
+ * with `Authorization: Bearer $CRON_SECRET`; nothing else may. `?dry=1` reads and plans a whole day's work without
+ * sending anything.
  */
 export const Route = createFileRoute("/api/keeper/flywheel")({
   server: {

@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { IconCheck } from "@/components/chimi/icons";
+import { toast } from "@/components/chimi/toast";
+import { giwaChain } from "@/lib/chimi/chain";
 
 /*
  * The moment a trade confirms: the trade button turns green with a check ("Bought", "Sold") for a couple of seconds,
@@ -44,6 +46,25 @@ export function DoneFloat({ done }: { done?: Done }) {
     </span>
   );
 }
+
+const explorerTx = (hash: string) => `${giwaChain.blockExplorers.default.url}/tx/${hash}`;
+
+/** What a form says about a transaction the wallet sent and the node hasn't confirmed (NotConfirmed in lib/chimi/tx.ts). */
+export function SentNote({ hash }: { hash: string }) {
+  return (
+    <>
+      Sent, not confirmed yet.{" "}
+      <a href={explorerTx(hash)} target="_blank" rel="noopener noreferrer" className="font-medium text-fg underline underline-offset-2">
+        Check it on the explorer
+      </a>{" "}
+      before you send it again.
+    </>
+  );
+}
+
+/** The same in the corner of the screen. Not green and not red: it may still go through. */
+export const toastSent = (hash: string) =>
+  toast({ kind: "info", title: "Sent, not confirmed yet", body: "Check it on the explorer before you send it again.", href: explorerTx(hash) });
 
 /** A wei amount as a plain number, and back to wei for amountText (six decimals is plenty to read). */
 export const weiToNumber = (wei: bigint) => Number(wei) / 1e18;

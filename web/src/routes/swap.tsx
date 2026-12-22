@@ -1,21 +1,24 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { formatEther, parseEther } from "viem";
 import { POOL_FEE, erc20Abi, giwaChain } from "@/lib/chimi/chain";
 import { publicClient } from "@/lib/chimi/client";
 import { amountText, compactCount, compactUsd, ethText } from "@/lib/chimi/format";
 import { SUPPLY, coinStats, useEthUsd, useSwaps } from "@/lib/chimi/live";
 import { estimatedOut, feeLabel, short, wethPerToken, type Coin } from "@/lib/chimi/market";
+import { priceAtPress, usePoolPrice, useQuote } from "@/lib/chimi/quote";
+import { minimumOut } from "@/lib/chimi/quote-rules";
 import { useRecentCoins } from "@/lib/chimi/recent-coins";
 import { GAS_RESERVE, PERCENTS, popularCoins, shareOf } from "@/lib/chimi/swap-rules";
 import { useTokenImages } from "@/lib/chimi/token-image";
+import { NotConfirmed } from "@/lib/chimi/tx";
 import { IconArrowDown, IconChevronDown, IconExternal, IconSearch, IconSliders } from "@/components/chimi/icons";
 import { useChimi } from "@/components/chimi/provider";
 import { CoinPanel, PopularCoins, RecentCoins, SealPress, TradeHead } from "@/components/chimi/swap-side";
 import { SectionTabs } from "@/components/chimi/section-tabs";
 import { toast } from "@/components/chimi/toast";
 import { LiveNumber } from "@/components/chimi/motion";
-import { DoneFloat, DoneLabel, numberToWei, useTradeDone, weiToNumber } from "@/components/chimi/trade-done";
+import { DoneFloat, DoneLabel, SentNote, numberToWei, toastSent, useTradeDone, weiToNumber } from "@/components/chimi/trade-done";
 import { EthLogo, TokenLogo } from "@/components/chimi/token-logo";
 import { Modal, Note } from "@/components/chimi/ui";
 import { NETWORK } from "@/lib/chimi/network";
@@ -33,7 +36,7 @@ export const Route = createFileRoute("/swap")({
 const SLIPPAGE = [100, 200, 500];
 
 function SwapPage() {
-  const { coins, account, connect, trade, live, loading } = useChimi();
+  const { coins, deployment, account, connect, trade, live, loading } = useChimi();
   const search = Route.useSearch();
   const navigate = useNavigate();
   const token = search.coin ?? "";
@@ -46,7 +49,7 @@ function SwapPage() {
   const ethUsd = useEthUsd();
   const [payBal, setPayBal] = useState<bigint>();
   const [recvBal, setRecvBal] = useState<bigint>();
-  const [note, setNote] = useState("");
+  const [note, setNote] = useState<ReactNode>("");
   const [kind, setKind] = useState<"" | "bad" | "good">("");
   const [busy, setBusy] = useState(false);
   const [reload, setReload] = useState(0);
@@ -54,7 +57,10 @@ function SwapPage() {
   const [done, markDone] = useTradeDone();
   const ticketRef = useRef<HTMLDivElement>(null);
 
-  const coin = useMemo(() => (token ? coins.find((c) => c.token.toLowerCase() === token) : undefined), [coins, token]);
+  const listed = useMemo(() => (token ? coins.find((c) => c.token.toLowerCase() === token) : undefined), [coins, token]);
+  // The list's price is from when the site loaded. The picked coin's is kept up to date, for the rate and the dollars.
+  const { sqrt } = usePoolPrice(listed?.preview ? undefined : listed?.pool, reload);
+  const coin = useMemo(() => (listed && sqrt && sqrt !== listed.sqrtPriceX96 ? { ...listed, sqrtPriceX96: sqrt } : listed), [listed, sqrt]);
 
   // The day's trades for every pool, for the coin panel and the popular list (shared with the board, so often read).
   const fromChain = useMemo(() => coins.filter((c) => !c.preview), [coins]);
@@ -98,8 +104,12 @@ function SwapPage() {
     badAmount = true;
   }
   const tradable = Boolean(coin && live && !coin.preview);
-  const quote = coin && !badAmount ? estimatedOut(parsed, price, payEth, coin.fee ?? POOL_FEE) : 0n;
-  const minOut = (quote * BigInt(10_000 - slippageBps)) / 10_000n;
+  const side = payEth ? "buy" : "sell";
+  // What the pool would really pay, as on the coin page (lib/chimi/quote.ts). What the price comes to only stands in,
+  // greyed out, until the pool has answered.
+  const answer = useQuote(deployment, tradable ? coin : undefined, side, badAmount ? 0n : parsed, reload);
+  const quote = answer.out ?? (coin && !badAmount && !answer.failed ? estimatedOut(parsed, price, payEth, coin.fee ?? POOL_FEE) : 0n);
+  const minOut = minimumOut(quote, slippageBps);
   const priceEth = Number(price) / 1e18;
   const usdOf = (wei: bigint, isEth: boolean) => (ethUsd && wei > 0n ? compactUsd((Number(wei) / 1e18) * (isEth ? 1 : priceEth) * ethUsd) : undefined);
   const payUsd = !badAmount ? usdOf(parsed, payEth) : undefined;
@@ -121,7 +131,7 @@ function SwapPage() {
       setPicker(true);
       return;
     }
-    if (!tradable) return;
+    if (!tradable || !deployment) return;
     if (!amount.trim() || badAmount || parsed === 0n) {
       setKind("bad");
       setNote("Enter an amount.");
@@ -139,11 +149,14 @@ function SwapPage() {
     try {
       setBusy(true);
       setKind("");
+      setNote("Pricing the trade…");
+      // Priced at the press and before the wallet is asked for anything, so the minimum can't come from an old number.
+      const now = await priceAtPress({ deployment, coin, side, amountIn: parsed, slippageBps, live: answer });
       setNote(payEth ? "Confirm in your wallet." : "Approve, then confirm the sale in your wallet.");
       // What the trade brings in, about (the quote), for the number that floats up when it lands.
-      const got = payEth ? `+${compactCount(Number(quote) / 1e18)} ${coin.symbol}` : `+${ethText(Number(quote) / 1e18)} ETH`;
-      const hash = await trade(coin, payEth ? "buy" : "sell", amount.trim(), minOut);
-      markDone(payEth ? "buy" : "sell", got);
+      const got = payEth ? `+${compactCount(Number(now.out) / 1e18)} ${coin.symbol}` : `+${ethText(Number(now.out) / 1e18)} ETH`;
+      const hash = await trade(coin, side, amount.trim(), now.minOut);
+      markDone(side, got);
       setKind("good");
       setNote(payEth ? "Bought." : "Sold. The ETH is in your wallet.");
       toast({
@@ -155,8 +168,16 @@ function SwapPage() {
       setAmount("");
       setReload((n) => n + 1);
     } catch (err) {
-      setKind("bad");
-      setNote(short(err));
+      if (err instanceof NotConfirmed) {
+        setKind("");
+        setNote(<SentNote hash={err.hash} />);
+        toastSent(err.hash);
+        setAmount("");
+        setReload((n) => n + 1);
+      } else {
+        setKind("bad");
+        setNote(short(err));
+      }
     } finally {
       setBusy(false);
     }
@@ -267,7 +288,7 @@ function SwapPage() {
               <div className="swap-leg swap-leg-out">
                 <span className="text-[14px] text-muted">You receive</span>
                 <div className="mt-3 flex items-center gap-3">
-                  <span className={`swap-amount num min-w-0 flex-1 truncate ${quote === 0n ? "text-faint" : ""}`}>{quote === 0n ? "0" : amountText(quote, 6)}</span>
+                  <span aria-busy={answer.loading || undefined} className={`swap-amount num min-w-0 flex-1 truncate transition-opacity duration-150 ${quote === 0n ? "text-faint" : ""} ${answer.loading ? "opacity-50" : ""}`}>{quote === 0n ? "0" : amountText(quote, 6)}</span>
                   <Chip eth={!payEth} {...coinSide} />
                 </div>
                 <p className="num mt-1 h-[18px] text-[13px] text-muted">{recvUsd ?? ""}</p>
@@ -305,10 +326,11 @@ function SwapPage() {
               {note}
             </Note>
 
+            {answer.failed && answer.out === undefined ? <p className="mt-3 px-2 text-[13px] text-muted">The price couldn’t be read just now. It’s asked for again when you press.</p> : null}
             {coin && quote > 0n ? (
               <dl className="trade-arrive mt-3 space-y-2.5 px-2 text-[13px]">
                 <Row label="Rate" value={`1 ${coin.symbol} = ${priceEth > 0 ? ethText(priceEth) : "0"} ETH`} />
-                <Row label="Minimum received" value={`${amountText(minOut, 6)} ${payEth ? coin.symbol : "ETH"}`} />
+                <Row label={answer.exact ? "Minimum received" : "Minimum received, about"} value={`${amountText(minOut, 6)} ${payEth ? coin.symbol : "ETH"}`} />
                 <Row label="Route" value={`Chimi pool · ${feeLabel(coin.fee ?? POOL_FEE)} fee`} />
               </dl>
             ) : null}
@@ -320,7 +342,7 @@ function SwapPage() {
           </div>
 
           <aside className="grid gap-5">
-            {coin ? <CoinPanel coin={coin} image={coinImage} stats={stats[coin.token.toLowerCase()]} ethUsd={ethUsd} /> : null}
+            {coin ? <CoinPanel coin={coin} image={coinImage} stats={coin.preview ? undefined : coinStats(coin, byPool[coin.pool.toLowerCase()])} ethUsd={ethUsd} /> : null}
             <PopularCoins list={popular} images={images} ethUsd={ethUsd} picked={coin?.token} onPick={(c) => pick(c, { buy: true, scroll: true })} />
             <RecentCoins coins={recentCoins} images={images} onPick={(c) => pick(c, { buy: true, scroll: true })} />
           </aside>

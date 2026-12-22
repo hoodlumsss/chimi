@@ -3,6 +3,8 @@ import type { Address } from "viem";
 import { erc20Abi } from "@/lib/chimi/chain";
 import { publicClient } from "@/lib/chimi/client";
 import { loadSwaps, loadSwapsSince, loadSwapsThrough, wethPerToken, type Coin, type PoolSwap } from "@/lib/chimi/market";
+import { onReceived } from "@/lib/chimi/received";
+import { tradeKey } from "@/lib/chimi/sale-rules";
 
 /*
  * Live numbers every page shares: the ETH price, each pool's recent trades and its ETH reserve.
@@ -79,6 +81,19 @@ export function useEthUsd(): number | undefined {
 type SwapEntry = { swaps?: PoolSwap[]; at: number; job?: Promise<PoolSwap[]>; through?: bigint; fullAt?: number };
 const swapStore: Store<number> & { byPool: Map<string, SwapEntry> } = { value: 0, listeners: new Set(), byPool: new Map() };
 const SWAP_TTL_MS = 45_000;
+
+// Buys that turned out to be received after they were already shown. The lists are made anew so every page notices.
+onReceived((keys) => {
+  let changed = false;
+  for (const entry of swapStore.byPool.values()) {
+    if (!entry.swaps?.some((s) => keys.has(tradeKey(s.tx, s.index)))) continue;
+    entry.swaps = entry.swaps.map((s) => (keys.has(tradeKey(s.tx, s.index)) ? { ...s, received: true } : s));
+    changed = true;
+  }
+  if (!changed) return;
+  swapStore.value++;
+  emit(swapStore);
+});
 
 /** A pool's trades from about the last day. Answers from memory when they were read moments ago. */
 export function fetchSwaps(coin: Pick<Coin, "pool" | "tokenIs0" | "token">, force = false): Promise<PoolSwap[]> {

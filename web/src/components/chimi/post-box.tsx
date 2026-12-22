@@ -37,7 +37,7 @@ export function PostBox({ coins, images, stats, ethUsd }: { coins: Coin[]; image
   const named = useMemo(() => (chosen ? undefined : mentionedCoin(clean, ordered)), [chosen, clean, ordered]);
   const coin = chosen ?? named;
   // Known for sure to have no Dojang. While that is still being read, the server decides.
-  const noDojang = !!account && profile !== null && !profile.verified;
+  const noDojang = !!account && profile !== null && !profile.verified && !profile.unknown;
   const cap = (c: Coin) => {
     const eth = stats[c.token.toLowerCase()]?.capEth;
     if (!eth) return "";

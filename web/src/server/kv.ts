@@ -46,13 +46,17 @@ export async function kvMGetJson<T>(keys: string[]): Promise<(T | null)[]> {
   });
 }
 
+// Counts one more, and starts the clock on a count that has none. One step, so a request that dies halfway can't leave
+// a count that never runs out and shuts an address out for good.
+const COUNT = `local n = redis.call('INCR', KEYS[1])
+if redis.call('TTL', KEYS[1]) < 0 then redis.call('EXPIRE', KEYS[1], ARGV[1]) end
+return n`;
+
 /** Fixed-window limiter, same shape as Arcfun lib/rate-limit.ts (`<app>:rl:<bucket>:<ip>`). */
 export async function rateLimited(bucket: string, ip: string, limit: number, windowSec = 60, failClosed = false) {
   const key = `chimi:rl:${bucket}:${ip}`;
   try {
-    const n = await kv<number>("INCR", key);
-    if (n === 1) await kv("EXPIRE", key, windowSec);
-    return n > limit;
+    return (await kv<number>("EVAL", COUNT, 1, key, windowSec)) > limit;
   } catch {
     return failClosed;
   }

@@ -1,6 +1,9 @@
+import { SIGNED_ON } from "@/lib/chimi/signed-on";
 import { useEffect, useMemo, useState } from "react";
+import { giwaChain } from "@/lib/chimi/chain";
 import { readTokenMeta, saveTokenMeta, type TokenMeta } from "@/lib/chimi/meta";
-import { cleanProfile, hashPayload, newAuthNonce, registerPayload, tokenRegisterMessage, type StoredProfile } from "@/lib/chimi/profile";
+import { explorerPicture } from "@/lib/chimi/picture-rules";
+import { cleanProfile, newAuthNonce, tokenRegisterMessage, type StoredProfile } from "@/lib/chimi/profile";
 
 const IPFS_GATEWAY = "https://ipfs.io/ipfs/";
 const ARWEAVE_GATEWAY = "https://arweave.net/";
@@ -184,13 +187,15 @@ export async function publishTokenProfile(
   input: ProfileInput,
   sign: (message: string) => Promise<`0x${string}`>,
 ): Promise<void> {
-  let imageUrl = input.image?.trim() ?? "";
+  // A picture the explorer has for the coin isn't one of Chimi's to save: the coin goes on showing it without.
+  const explorers = explorerPicture(input.image, giwaChain.blockExplorers.default.url);
+  let imageUrl = explorers ? "" : (input.image?.trim() ?? "");
   if (imageUrl.startsWith("data:")) imageUrl = await uploadImage(await dataUrlToFile(imageUrl, token.slice(2, 10).toLowerCase()));
   const cleaned = cleanProfile({ ...input, imageUrl });
   if ("error" in cleaned) throw new Error(cleaned.error);
   const timestamp = Date.now();
   const nonce = newAuthNonce();
-  const message = tokenRegisterMessage({ token, payloadHash: hashPayload(registerPayload(token, cleaned.profile)), nonce, timestamp });
+  const message = tokenRegisterMessage({ token, profile: cleaned.profile, nonce, timestamp, on: SIGNED_ON });
   const signature = await sign(message);
   const res = await fetch("/api/token-meta", {
     method: "POST",
@@ -202,7 +207,7 @@ export async function publishTokenProfile(
   setProfile(token.toLowerCase(), body.profile);
   storageOn = true;
   const { imageUrl: savedUrl, ...rest } = cleaned.profile;
-  saveTokenMeta(token, { ...rest, image: savedUrl || undefined });
+  saveTokenMeta(token, { ...rest, image: savedUrl || explorers });
   notify();
 }
 

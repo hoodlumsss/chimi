@@ -61,6 +61,20 @@ export function sameOwnerOnGiwa(code: string | undefined): boolean {
   return code.toLowerCase().startsWith("0xef0100");
 }
 
+/**
+ * Stops a bridge from a wallet that may not own the same address on GIWA. `readCode` reads the wallet's code on Ethereum;
+ * when that can't be read the bridge stops too, since ETH sent to an address nobody holds can't be got back.
+ */
+export async function checkOwnerOnGiwa(readCode: () => Promise<string | undefined>, l1Name: string): Promise<void> {
+  let code: string | undefined;
+  try {
+    code = await readCode();
+  } catch {
+    throw new Error("Couldn't check your wallet on Ethereum. Try again in a moment.");
+  }
+  if (!sameOwnerOnGiwa(code)) throw new Error(`This wallet is a smart contract on ${l1Name}, so the same address on GIWA may not be yours. Bridge from a regular wallet.`);
+}
+
 /** One bridge, as this browser remembers it and the chains have confirmed it. */
 export type BridgeItem = {
   /** The deposit on Ethereum. */

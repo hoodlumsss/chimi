@@ -1,3 +1,4 @@
+import { SIGNED_ON } from "@/lib/chimi/signed-on";
 import { useCallback, useEffect, useState } from "react";
 import { emptyFollows, followMessage, followingOf, type FollowAction, type FollowsState } from "@/lib/chimi/follow-rules";
 import type { Trade } from "@/lib/chimi/ledger-rules";
@@ -30,7 +31,7 @@ export function useFollowAction() {
         try {
           who = account ?? (await connect())?.who;
           if (!who) throw new Error("Connect a wallet first.");
-          signature = await signMessage(followMessage(action, who, time));
+          signature = await signMessage(followMessage(action, who, time, SIGNED_ON));
         } catch (e) {
           const text = e instanceof Error ? `${e.name} ${e.message}` : String(e);
           if (/reject|denied|cancel/i.test(text)) return { ok: false, error: "You cancelled the signature.", cancelled: true };

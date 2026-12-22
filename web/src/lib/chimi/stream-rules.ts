@@ -1,6 +1,6 @@
 /**
  * Live streams on a coin's page. The rules the API enforces (routes/api/streams.ts) and the page explains. The server
- * and the browser share this one copy, and node can test it directly, so it imports nothing.
+ * and the browser share this one copy, and node can test it directly, so it imports only other plain modules.
  *
  * - A coin's creator links one YouTube or SOOP channel (or one YouTube video) to the coin by signing a message: no
  *   transaction. Linking again replaces it; the creator can remove it the same way.
@@ -10,6 +10,8 @@
  *   own player explains when a streamer turned embedding off or the stream is age-restricted.
  * - The site's operator can take a link down.
  */
+import { recentActions, type LastAction, type Refusal } from "./last-action-rules.ts";
+import { signedOnLines, type SignedOn } from "./signed-on-rules.ts";
 export const STREAMS_VERSION = 1;
 export const STREAM_SIGNATURE_TTL_MS = 5 * 60_000;
 /** How long a channel's live check is reused before asking YouTube or SOOP again. */
@@ -52,8 +54,8 @@ export type StreamsDoc = {
   version: 1;
   /** coin (lowercase) → its link, who linked it and when. */
   links: Record<string, { link: StreamLink; by: string; at: number }>;
-  /** wallet → time of its last signed action, so a signature can't be used twice. */
-  lastAction: Record<string, number>;
+  /** wallet → time of its last signed action, so a signature that changed something can't be used twice (last-action-rules.ts). */
+  lastAction: LastAction;
 };
 
 export const emptyStreams = (): StreamsDoc => ({ version: 1, links: {}, lastAction: {} });
@@ -180,10 +182,10 @@ export function thumbnailUrl(link: StreamLink, status: StreamStatus) {
   return status.video ? `https://i.ytimg.com/vi/${status.video}/hqdefault.jpg` : undefined;
 }
 
-export function streamMessage(action: StreamAction, token: string, wallet: string, time: number) {
+export function streamMessage(action: StreamAction, token: string, wallet: string, time: number, on: SignedOn) {
   const coin = token.toLowerCase();
   const what = action.type === "set" ? `show ${describeLink(action.link)} on ${coin}` : `remove the stream from ${coin}`;
-  return `Chimi stream: ${what}\n\nWallet: ${wallet.toLowerCase()}\nTime: ${new Date(time).toISOString()}`;
+  return `Chimi stream: ${what}\n\n${signedOnLines(on)}\nWallet: ${wallet.toLowerCase()}\nTime: ${new Date(time).toISOString()}`;
 }
 
 /** Finds the JSON object that starts right after `marker` in a page, reading strings so braces in them don't count. */
@@ -295,12 +297,26 @@ export function readSoopStation(body: unknown, now: number): StreamStatus | null
   };
 }
 
-/** Applies a signed action to the document, or says why it can't. */
-export function applyStream(doc: StreamsDoc, token: string, wallet: string, action: StreamAction, now: number): StreamsDoc | { error: string; status: number } {
+/** The document after a signed action: the same one when the coin already shows that link, or has none to remove. */
+export function applyStream(doc: StreamsDoc, token: string, wallet: string, action: StreamAction, now: number): StreamsDoc {
   const coin = token.toLowerCase();
-  const next: StreamsDoc = { ...doc, links: { ...doc.links }, lastAction: { ...doc.lastAction } };
-  if (action.type === "set") next.links[coin] = { link: action.link, by: wallet.toLowerCase(), at: now };
-  else if (next.links[coin]) delete next.links[coin];
-  else return { error: "This coin has no stream linked.", status: 404 };
-  return next;
+  const by = wallet.toLowerCase();
+  const had = doc.links[coin];
+  const links = { ...doc.links };
+  if (action.type === "set") {
+    const { platform, kind, ref } = action.link;
+    if (had && had.by === by && had.link.platform === platform && had.link.kind === kind && had.link.ref === ref) return doc;
+    links[coin] = { link: action.link, by, at: now };
+  } else {
+    if (!had) return doc;
+    delete links[coin];
+  }
+  return { ...doc, links };
+}
+
+/** The operator takes a coin's link down, or hears that it has none. */
+export function takeDown(doc: StreamsDoc, token: string, now: number): StreamsDoc | Refusal {
+  const next = applyStream(doc, token, "operator", { type: "remove" }, now);
+  if (next === doc) return { error: "This coin has no stream linked.", status: 404 };
+  return { ...next, lastAction: recentActions(doc.lastAction, now, STREAM_SIGNATURE_TTL_MS) };
 }

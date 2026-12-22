@@ -98,7 +98,8 @@ function AnalyticsPage() {
         if (!volumeByDay.has(key)) continue;
         volumeByDay.set(key, (volumeByDay.get(key) ?? 0) + eth);
         tradesByDay.set(key, (tradesByDay.get(key) ?? 0) + 1);
-        wallets.add(swap.recipient.toLowerCase());
+        // Coins bought for a wallet by someone else don't make it a trader. Only the last two days can be told apart.
+        if (!swap.received) wallets.add(swap.recipient.toLowerCase());
         total += eth;
         coinEth += eth;
         trades++;

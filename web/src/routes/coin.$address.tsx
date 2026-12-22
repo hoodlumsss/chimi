@@ -12,8 +12,10 @@ import { SUPPLY, capBefore, coinStats, fetchSwaps, useEthUsd } from "@/lib/chimi
 import { splitLine, useCoinFees } from "@/lib/chimi/fee-split";
 import { estimatedOut, feeLabel, loadCoin, loadHolders, short, shortAddr, wethPerToken, type Coin, type Holder, type PoolSwap } from "@/lib/chimi/market";
 import { saveTokenMeta, shrinkImage } from "@/lib/chimi/meta";
-import { quoteTrade, useQuote } from "@/lib/chimi/quote";
+import { buyToCopy, linkEth } from "@/lib/chimi/copy-rules";
+import { priceAtPress, useQuote } from "@/lib/chimi/quote";
 import { impactLevel, impactText, minimumOut, priceImpact } from "@/lib/chimi/quote-rules";
+import { NotConfirmed } from "@/lib/chimi/tx";
 import { publishTokenProfile, refreshTokenProfiles, sharedStorageEnabled, useTokenProfile } from "@/lib/chimi/token-image";
 import { CandleChart, type ChartBubble, type ChartCallout } from "@/components/chimi/candle-chart";
 import {
@@ -51,7 +53,7 @@ import { toast } from "@/components/chimi/toast";
 import { EthLogo, TokenLogo } from "@/components/chimi/token-logo";
 import { Blockie, Change, CopyButton, Empty, Modal, Note, Seg, TraderLink } from "@/components/chimi/ui";
 import { LiveNumber, useFlip } from "@/components/chimi/motion";
-import { DoneFloat, DoneLabel, numberToWei, useTradeDone, weiToNumber } from "@/components/chimi/trade-done";
+import { DoneFloat, DoneLabel, SentNote, numberToWei, toastSent, useTradeDone, weiToNumber } from "@/components/chimi/trade-done";
 import { createServerFn } from "@tanstack/react-start";
 import { NETWORK } from "@/lib/chimi/network";
 import { coinMeta } from "@/lib/chimi/share-rules";
@@ -59,12 +61,13 @@ import { useLanding } from "@/lib/chimi/coin-morph";
 import { useTabTitle } from "@/lib/chimi/tab-title";
 
 export const Route = createFileRoute("/coin/$address")({
-  // ?copy=<wallet>&eth=<their size> opens the page ready to copy that wallet's buy (the Copy button in the feed).
+  // ?copy=<wallet>&eth=<their size> opens the page ready to copy that wallet's buy (the Copy button in the feed). Anyone
+  // can write such a link, so the page looks that buy up itself; `eth` only says which one (lib/chimi/copy-rules.ts).
   // ?tab=comments|trades|holders|x opens it on that list, and ?c=<comment id> brings one comment into view (a comment
   // card in the feed, a line of the inbox).
   validateSearch: (search: Record<string, unknown>): { copy?: string; eth?: number; tab?: "comments" | "trades" | "holders" | "x"; c?: string } => ({
     copy: typeof search.copy === "string" && /^0x[0-9a-fA-F]{40}$/.test(search.copy) ? search.copy.toLowerCase() : undefined,
-    eth: Number.isFinite(Number(search.eth)) && Number(search.eth) > 0 ? Number(search.eth) : undefined,
+    eth: linkEth(search.eth),
     tab: search.tab === "comments" || search.tab === "trades" || search.tab === "holders" || search.tab === "x" ? search.tab : undefined,
     c: typeof search.c === "string" && /^[0-9a-z-]{1,40}$/.test(search.c) ? search.c : undefined,
   }),
@@ -117,7 +120,7 @@ function CoinPage() {
   const [amount, setAmount] = useState("");
   const [slippageBps, setSlippageBps] = useState(200);
   const [adjust, setAdjust] = useState(false);
-  const [tradeNote, setTradeNote] = useState("");
+  const [tradeNote, setTradeNote] = useState<ReactNode>("");
   const [kind, setKind] = useState<"" | "bad" | "good">("");
   const [busy, setBusy] = useState(false);
   const meta = useTokenProfile(address);
@@ -133,9 +136,13 @@ function CoinPage() {
   const ethUsd = useEthUsd();
   const [payBal, setPayBal] = useState<bigint>();
   const [wethBal, setWethBal] = useState<bigint>();
-  const [poolEth, setPoolEth] = useState<bigint>();
-  const [swaps, setSwaps] = useState<PoolSwap[]>();
-  const [holders, setHolders] = useState<Holder[]>();
+  // Each with the pool it was read from: after a link to another coin, the last coin's stay out of the new one's page.
+  const [poolEthRead, setPoolEth] = useState<{ of: string; wei: bigint }>();
+  const [swapsRead, setSwaps] = useState<{ of: string; rows: PoolSwap[] }>();
+  const [holdersRead, setHolders] = useState<{ of: string; rows: Holder[] }>();
+  const poolEth = poolEthRead?.of === coin?.pool ? poolEthRead?.wei : undefined;
+  const swaps = swapsRead?.of === coin?.pool ? swapsRead?.rows : undefined;
+  const holders = holdersRead?.of === coin?.pool ? holdersRead?.rows : undefined;
   // The chart: candle size (chosen for the coin's age until the visitor picks one), what is charted, and how.
   const [picked, setPicked] = useState<IntervalKey | null>(null);
   const [unit, setUnit] = useState<"mcap" | "price">("mcap");
@@ -234,8 +241,8 @@ function CoinPage() {
   useEffect(() => {
     if (!coin || !deployment || coin.preview) {
       if (coin?.preview) {
-        setSwaps([]);
-        setHolders([]);
+        setSwaps({ of: coin.pool, rows: [] });
+        setHolders({ of: coin.pool, rows: [] });
       }
       return;
     }
@@ -243,20 +250,20 @@ function CoinPage() {
     void publicClient
       .readContract({ address: deployment.weth, abi: erc20Abi, functionName: "balanceOf", args: [coin.pool] })
       .then((wei) => {
-        if (!cancel) setPoolEth(wei);
+        if (!cancel) setPoolEth({ of: coin.pool, wei });
       })
       .catch(() => undefined);
     void fetchSwaps(coin, reload > 0)
       .then(async (rows) => {
         if (cancel) return;
-        setSwaps(rows);
+        setSwaps({ of: coin.pool, rows });
         const found = await loadHolders(coin.token, coin.pool, [coin.creator, ...rows.map((row) => row.recipient)]);
-        if (!cancel) setHolders(found);
+        if (!cancel) setHolders({ of: coin.pool, rows: found });
       })
       .catch(() => {
         if (!cancel) {
-          setSwaps((prev) => prev ?? []);
-          setHolders((prev) => prev ?? []);
+          setSwaps((prev) => (prev?.of === coin.pool ? prev : { of: coin.pool, rows: [] }));
+          setHolders((prev) => (prev?.of === coin.pool ? prev : { of: coin.pool, rows: [] }));
         }
       });
     return () => {
@@ -283,6 +290,8 @@ function CoinPage() {
 
   // Every trade that can be read, for the chart: candles, and the traders marked on them.
   const history = useSwapHistory(coin ?? undefined, swaps);
+  // The buy a copy link is about, found on the chain. Without it the page says nothing about anyone's trade.
+  const toCopy = useMemo(() => buyToCopy(history ?? swaps, copying, search.copy === copying ? search.eth : undefined), [history, swaps, copying, search.copy, search.eth]);
   const { data: follows } = useFollows();
   const following = useMemo(() => followingOf(follows?.state, account ?? undefined), [follows, account]);
   const chart = useMemo(() => {
@@ -309,7 +318,8 @@ function CoinPage() {
     const from = candles[0]?.time ?? 0;
     const keyOf = (s: PoolSwap) => s.tx + ":" + (s.index ?? 0);
     const byKey = new Map(all.map((s) => [keyOf(s), s]));
-    const marks = all.filter((s) => s.time >= from).map((s) => ({ key: keyOf(s), time: s.time, wallet: s.recipient, buy: s.buy, eth: Number(s.ethAmount) / 1e18 }));
+    // The marks say who bought and sold, so coins someone else sent a wallet aren't one of its buys here.
+    const marks = all.filter((s) => s.time >= from && !s.received).map((s) => ({ key: keyOf(s), time: s.time, wallet: s.recipient, buy: s.buy, eth: Number(s.ethAmount) / 1e18 }));
     const bubbles: ChartBubble[] = pickBubbles(marks, { me: account ?? undefined, creator: coin?.creator, following }, traders).map((b) => {
       const s = byKey.get(b.key)!;
       return { ...b, candle: Math.floor(b.time / seconds) * seconds, value: priceOf(s.sqrtPriceX96) * per, tokens: Number(s.tokenAmount) / 1e18 };
@@ -335,19 +345,22 @@ function CoinPage() {
   } catch {
     badAmount = true;
   }
-  // What the pool would really pay: the swap run as a call that changes nothing. Until that answer comes (or if the
-  // node can't give one) the panel shows the price on the screen less the fee, which ignores the trade's own weight.
+  // What the pool would really pay: the swap run as a call that changes nothing. Until that answer comes the panel shows
+  // the price on the screen less the fee, which ignores the trade's own weight. If the node can't give one, the pool's
+  // price is read again for that; the one on the screen may be old (lib/chimi/quote.ts).
   const estimate = coin && !badAmount ? estimatedOut(parsed, price, side === "buy", coin.fee ?? POOL_FEE) : 0n;
   const live = useQuote(deployment, coin, side, badAmount ? 0n : parsed, reload);
-  const exact = live.out !== undefined;
-  const quote = live.out ?? estimate;
+  const exact = live.exact === true;
+  const quote = live.out ?? (live.failed ? 0n : estimate);
   const minOut = minimumOut(quote, slippageBps);
-  const impact = exact && coin ? priceImpact(parsed, quote, price, side === "buy", coin.fee ?? POOL_FEE) : undefined;
+  // Against the price that came with the quote: the one on the screen doesn't follow what others trade meanwhile.
+  const quoted = live.sqrt !== undefined && coin ? wethPerToken(live.sqrt, coin.tokenIs0) : price;
+  const impact = exact && coin ? priceImpact(parsed, quote, quoted, side === "buy", coin.fee ?? POOL_FEE) : undefined;
   const impactIs = impact === undefined ? "fine" : impactLevel(impact);
   const short_ = account && payBal !== undefined && parsed > payBal;
 
   async function go() {
-    if (!coin) return;
+    if (!coin || !deployment) return;
     if (!amount.trim() || badAmount || parsed === 0n) {
       setKind("bad");
       setTradeNote("Enter an amount.");
@@ -365,37 +378,47 @@ function CoinPage() {
     try {
       setBusy(true);
       setKind("");
-      // Pressed before the pool's answer arrived: ask for it now, so the floor is set from the real payout.
-      let floor = minOut;
-      if (!exact && deployment) {
-        setTradeNote("Pricing the trade…");
-        const out = await quoteTrade(deployment, coin, side, parsed).catch(() => undefined);
-        if (out !== undefined) floor = minimumOut(out, slippageBps);
-      }
+      setTradeNote("Pricing the trade…");
+      // Priced at the press and before the wallet is asked for anything, so the minimum can't come from an old number.
+      const now = await priceAtPress({ deployment, coin, side, amountIn: parsed, slippageBps, live });
       setTradeNote(side === "sell" ? "Approve, then confirm the sale in your wallet." : "Confirm in your wallet.");
       // What the trade brings in, about (the quote), for the number that floats up when it lands.
-      const got = side === "buy" ? `+${compactCount(Number(quote) / 1e18)} ${coin.symbol}` : `+${ethText(Number(quote) / 1e18)} ETH`;
-      const hash = await trade(coin, side, amount.trim(), floor);
+      const got = side === "buy" ? `+${compactCount(Number(now.out) / 1e18)} ${coin.symbol}` : `+${ethText(Number(now.out) / 1e18)} ETH`;
+      const hash = await trade(coin, side, amount.trim(), now.minOut);
       markDone(side, got);
       setKind("good");
       setTradeNote(side === "buy" ? "Bought." : "Sold. The ETH is in your wallet.");
       toast({
         kind: "good",
         title: side === "buy" ? `Bought ${coin.symbol}` : `Sold ${coin.symbol}`,
-        body: side === "buy" ? `${amount.trim()} ETH in.${copying ? ` Copied from ${shortAddr(copying)}.` : ""}` : `${amount.trim()} ${coin.symbol} sold for ETH.`,
+        body: side === "buy" ? `${amount.trim()} ETH in.${copying && toCopy ? ` Copied from ${shortAddr(copying)}.` : ""}` : `${amount.trim()} ${coin.symbol} sold for ETH.`,
         href: `${explorer}/tx/${hash}`,
       });
-      if (side === "buy") setCopying(undefined);
-      setAmount("");
-      const fresh = deployment ? await loadCoin(deployment, coin.token) : null;
-      if (fresh) setCoin(fresh);
-      setReload((n) => n + 1);
+      afterTrade();
     } catch (err) {
-      setKind("bad");
-      setTradeNote(short(err));
+      if (err instanceof NotConfirmed) {
+        setKind("");
+        setTradeNote(<SentNote hash={err.hash} />);
+        toastSent(err.hash);
+        afterTrade();
+      } else {
+        setKind("bad");
+        setTradeNote(short(err));
+      }
     } finally {
       setBusy(false);
     }
+  }
+
+  /** The trade is sent: empties the box and reads the coin again, on its own, so a node that won't answer changes nothing here. */
+  function afterTrade() {
+    if (!coin || !deployment) return;
+    if (side === "buy") setCopying(undefined);
+    setAmount("");
+    setReload((n) => n + 1);
+    void loadCoin(deployment, coin.token)
+      .then((fresh) => fresh && setCoin((prev) => (prev?.token === fresh.token ? fresh : prev)))
+      .catch(() => undefined);
   }
 
   async function doUnwrap() {
@@ -409,8 +432,15 @@ function CoinPage() {
       toast({ kind: "good", title: "Unwrapped to ETH", href: `${explorer}/tx/${hash}` });
       setReload((n) => n + 1);
     } catch (err) {
-      setKind("bad");
-      setTradeNote(short(err));
+      if (err instanceof NotConfirmed) {
+        setKind("");
+        setTradeNote(<SentNote hash={err.hash} />);
+        toastSent(err.hash);
+        setReload((n) => n + 1);
+      } else {
+        setKind("bad");
+        setTradeNote(short(err));
+      }
     } finally {
       setBusy(false);
     }
@@ -677,7 +707,7 @@ function CoinPage() {
             ) : null}
 
             {copying && side === "buy" && tradable ? (
-              <CopyNotice leader={copying} theirEth={search.copy === copying ? search.eth : undefined} symbol={coin.symbol} amount={amount} onAmount={setAmount} onDismiss={() => setCopying(undefined)} />
+              <CopyNotice leader={copying} theirs={toCopy?.ethAmount} symbol={coin.symbol} amount={amount} onAmount={setAmount} onDismiss={() => setCopying(undefined)} />
             ) : null}
 
             <div className="relative mt-2 flex flex-col gap-1">
@@ -740,7 +770,7 @@ function CoinPage() {
               <Line
                 label="Price impact"
                 value={
-                  parsed === 0n || quote === 0n ? (
+                  parsed === 0n || (quote === 0n && !live.failed) ? (
                     "—"
                   ) : impact === undefined ? (
                     <span className="text-faint">{live.failed ? "Couldn’t be read" : "Pricing…"}</span>
@@ -824,7 +854,7 @@ function CoinPage() {
                   value={
                     <span className="block text-right leading-snug">
                       {fees.burn.burned > 0n ? `${compactCount(Number(fees.burn.burned / 10n ** 18n))} ${coin.symbol}` : "None yet"}
-                      {fees.burn.pending > 0n ? <span className="block text-xs text-faint">{amountText(fees.burn.pending, 6)} ETH for the next burn</span> : null}
+                      {fees.burn.pending > 0n ? <span className="block text-xs text-faint">{amountText(fees.burn.pending, 6)} ETH waiting to burn</span> : null}
                     </span>
                   }
                 />
@@ -891,7 +921,8 @@ function CoinPage() {
                 {list.slice(0, shown).map((swap) => (
                   <div key={`${swap.tx}:${swap.index ?? 0}`} data-flip={`${swap.tx}:${swap.index ?? 0}`} className={`${TRADE_GRID} row-hover num border-b border-line/70 py-3 text-sm last:border-0`}>
                     <span className="text-muted">{ago(now - swap.time)}</span>
-                    <span className={`font-semibold ${swap.buy ? "text-ok" : "text-down"}`}>{swap.buy ? "Buy" : "Sell"}</span>
+                    {/* Coins someone else bought and had paid to this wallet: it received them, it didn't buy. */}
+                    <span className={`font-semibold ${swap.received ? "text-muted max-sm:text-[11px]" : swap.buy ? "text-ok" : "text-down"}`}>{swap.received ? "Received" : swap.buy ? "Buy" : "Sell"}</span>
                     <span className="truncate text-right">{compactCount(Number(swap.tokenAmount) / 1e18)}</span>
                     <span className="text-right">
                       {ethText(Number(swap.ethAmount) / 1e18)}
@@ -987,7 +1018,7 @@ function CoinPage() {
   );
 }
 
-const TRADE_GRID = "grid items-center gap-2.5 sm:gap-3 px-4 sm:px-5 grid-cols-[2rem_2.25rem_minmax(0,0.8fr)_minmax(0,1fr)_minmax(0,1.3fr)_0.875rem] sm:grid-cols-[3.5rem_3.5rem_minmax(0,1fr)_minmax(0,1fr)_9rem_1rem]";
+const TRADE_GRID = "grid items-center gap-2.5 sm:gap-3 px-4 sm:px-5 grid-cols-[2rem_3rem_minmax(0,0.8fr)_minmax(0,1fr)_minmax(0,1.3fr)_0.875rem] sm:grid-cols-[3.5rem_4rem_minmax(0,1fr)_minmax(0,1fr)_9rem_1rem]";
 const HOLDER_GRID = "grid items-center gap-3 px-4 sm:px-5 grid-cols-[1.5rem_minmax(0,1fr)_5rem_4rem] sm:grid-cols-[2rem_minmax(0,1fr)_7rem_9.5rem]";
 
 function IconLink({ href, label, children }: { href: string; label: string; children: ReactNode }) {

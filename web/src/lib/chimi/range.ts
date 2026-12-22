@@ -143,7 +143,10 @@ export function ticksFromTokenPrices(minTokensPerEth: number, maxTokensPerEth: n
   const tickAt = (tokensPerEth: number) => tickFromEthPerToken(1 / tokensPerEth, tokenIs0);
   const a = tickAt(low);
   const b = tickAt(high);
-  return clampRange(floorSpacing(Math.min(a, b), spacing), ceilSpacing(Math.max(a, b), spacing), spacing);
+  // Prices come back from the page's own text, a hair off the step they were made from. Within a millionth of a step it is
+  // that step; rounding outwards from there would make the position three steps wide where the page shows one.
+  const hair = spacing * 1e-6;
+  return clampRange(floorSpacing(Math.min(a, b) + hair, spacing), ceilSpacing(Math.max(a, b) - hair, spacing), spacing);
 }
 
 export function isFullRange(range: TickRange, spacing: number = TICK_SPACING): boolean {
@@ -240,4 +243,57 @@ export function pairAmount(args: {
   const ethAmount = ethIs0 ? amounts.amount0 : amounts.amount1;
   const tokenAmount = args.tokenIs0 ? amounts.amount0 : amounts.amount1;
   return args.edited === "eth" ? { ethAmount: args.amount, tokenAmount } : { ethAmount, tokenAmount: args.amount };
+}
+
+/**
+ * What the position manager takes of a deposit at a price: the most liquidity both amounts cover, and what that much
+ * liquidity holds there. The rest of either amount stays in the wallet. No liquidity means it would refuse the deposit.
+ */
+export function takenAt(sqrtPriceX96: bigint, range: TickRange, amount0: bigint, amount1: bigint): { liquidity: bigint; amount0: bigint; amount1: bigint } {
+  const sqrtA = sqrtPriceX96FromTick(range.tickLower);
+  const sqrtB = sqrtPriceX96FromTick(range.tickUpper);
+  let liquidity: bigint;
+  if (sqrtPriceX96 <= sqrtA) liquidity = getLiquidityForAmount0(sqrtA, sqrtB, amount0);
+  else if (sqrtPriceX96 >= sqrtB) liquidity = getLiquidityForAmount1(sqrtA, sqrtB, amount1);
+  else {
+    const by0 = getLiquidityForAmount0(sqrtPriceX96, sqrtB, amount0);
+    const by1 = getLiquidityForAmount1(sqrtA, sqrtPriceX96, amount1);
+    liquidity = by0 < by1 ? by0 : by1;
+  }
+  return { liquidity, ...owed(sqrtPriceX96, sqrtA, sqrtB, liquidity) };
+}
+
+/**
+ * How far one price is from another, as a fraction: 0.02 is 2%. Up and down count the same, so it doesn't matter which of
+ * the two tokens the pool prices in the other.
+ */
+export function priceMove(fromSqrt: bigint, toSqrt: bigint): number {
+  if (fromSqrt <= 0n || toSqrt <= 0n) return Infinity;
+  const ratio = (Number(toSqrt) / Number(fromSqrt)) ** 2;
+  return Math.max(ratio, 1 / ratio) - 1;
+}
+
+const less = (amount: bigint) => (amount > 0n ? amount - amount / 1_000_000n - 1n : 0n);
+
+/**
+ * The least of each token a deposit may put in, so it can't land at a price the person didn't agree to: undefined when
+ * the range takes nothing of these amounts at this price.
+ *
+ * A flat percentage of each amount would be wrong. In a narrow range a small move swaps much of one token for the other,
+ * so a flat floor would refuse ordinary deposits. Instead this works out what would be taken if the price moved by the
+ * slippage each way, and keeps the smaller of each. The amount of the first token only falls as the price rises and the
+ * second's only falls as it drops, so every price in between takes at least that much. Where the range ends within the
+ * slippage one of them can be 0: from there on the deposit is all in the other token, bought back no worse than at the
+ * range's end. An end where the pool would refuse the deposit anyway (the price has moved into a range entered with one
+ * token) needs no floor. A millionth is let off for rounding.
+ */
+export function depositMinimums(args: { sqrtPriceX96: bigint; range: TickRange; amount0: bigint; amount1: bigint; slippageBps: number }): { amount0Min: bigint; amount1Min: bigint } | undefined {
+  const { sqrtPriceX96: sqrt, range, amount0, amount1 } = args;
+  if (takenAt(sqrt, range, amount0, amount1).liquidity === 0n) return undefined;
+  // Down divides by what up multiplies by, so the two are the same move whichever token comes first.
+  const scale = 10n ** 15n;
+  const step = BigInt(Math.round(Math.sqrt(1 + args.slippageBps / 10_000) * 1e15));
+  const ends = [(sqrt * scale) / step, sqrt, (sqrt * step) / scale].map((at) => takenAt(at, range, amount0, amount1)).filter((end) => end.liquidity > 0n);
+  const smallest = (amounts: bigint[]) => amounts.reduce((a, b) => (a < b ? a : b));
+  return { amount0Min: less(smallest(ends.map((end) => end.amount0))), amount1Min: less(smallest(ends.map((end) => end.amount1))) };
 }

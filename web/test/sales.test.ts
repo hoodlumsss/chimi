@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { blocksOf, nameSellers, routerKept, sellersFromRawTransfers, sellersFromTransfers, type Sale } from "../src/lib/chimi/sale-rules.ts";
+import { blocksOf, creditOf, nameSellers, routerKept, sellersFromRawTransfers, sellersFromTransfers, sortBuys, tradeKey, type Sale } from "../src/lib/chimi/sale-rules.ts";
 
 // Shapes taken from GIWA Sepolia: Chimi's router, the GIWAMI pool, and a real transfer of GIWAMI into it.
 const ROUTER = "0x84F486d7254aEDc89986bce392771D88bf5828EA";
@@ -87,4 +87,33 @@ test("an explorer log with no amount or no sender is read safely", () => {
   const swap = sale({ tokenAmount: 0n });
   nameSellers([{ swap, pool: POOL }], sellers);
   assert.equal(swap.recipient.toLowerCase(), SELLER.toLowerCase());
+});
+
+test("a buy is the recipient's own only when they sent it", () => {
+  const passers = new Set([ROUTER.toLowerCase()]);
+  const me = SELLER.toLowerCase();
+  const other = "0x1111111111111111111111111111111111111111";
+  assert.deepEqual(creditOf({ recipient: SELLER, buy: true }, SELLER, passers), { wallet: me });
+  assert.deepEqual(creditOf({ recipient: SELLER, buy: true }, other, passers), { wallet: me, received: true });
+  assert.deepEqual(creditOf({ recipient: ROUTER, buy: true }, SELLER, passers), { wallet: me }, "a router only hands it on");
+  assert.deepEqual(creditOf({ recipient: ROUTER, buy: false }, SELLER, passers), { wallet: me });
+  assert.deepEqual(creditOf({ recipient: SELLER, buy: false }, other, passers), { wallet: me }, "a sale paid to a wallet stays its sale");
+  assert.equal(creditOf({ recipient: SELLER, buy: true }, undefined, passers), undefined, "without the sender there is nothing to say");
+});
+
+test("the browser takes the server's word for the blocks it covers and asks about the rest", () => {
+  const other = "0x1111111111111111111111111111111111111111";
+  const buy = (tx: string, block: bigint, index = 0) => ({ tx, index, block, recipient: SELLER });
+  const list = { from: 100, through: 200, keys: [tradeKey("0xAA", 3)] };
+  const sent = buy("0xaa", 150n, 3);
+  const own = buy("0xaa", 150n, 4);
+  const early = buy("0xbb", 99n);
+  const late = buy("0xcc", 201n);
+  const found = sortBuys([sent, own, early, late], list, new Map());
+  assert.deepEqual(found.received, [sent]);
+  assert.deepEqual(found.ask, [early, late]);
+  const answered = sortBuys([early, late], list, new Map([["0xbb", SELLER.toLowerCase()], ["0xcc", other]]));
+  assert.deepEqual(answered, { received: [late], ask: [] });
+  assert.deepEqual(sortBuys([own], undefined, new Map()).ask, [own], "no list: everything is asked about");
+  assert.deepEqual(sortBuys([own], { from: 1, through: 0, keys: [] }, new Map()).ask, [own], "nor does an empty one cover anything");
 });

@@ -15,8 +15,13 @@
  * - A seal is a character stamped in an ink, or a picture the head uploads (it must be in Chimi's own image store).
  * - A day's points go to the house a wallet is in when that KST day ends (scoreHouses adds them up).
  * - Every change is a message the wallet signs (no transaction), good for SIGNATURE_TTL_MS and only once.
+ * - Asking for what is already so (joining your own house, leaving when you're in none, the same motto) changes nothing
+ *   and isn't an error.
  */
-import { dayEndMs, type Points } from "./points-rules.ts";
+import { DOJANG_UNREAD, type DojangCheck } from "./known-profile-rules.ts";
+import { recentActions, type LastAction, type Refusal } from "./last-action-rules.ts";
+import { signedOnLines, type SignedOn } from "./signed-on-rules.ts";
+import { dayEndMs, today, type Points } from "./points-rules.ts";
 
 export const MAX_MEMBERS = 100;
 /** A join request waits this long for the head before it lapses. */
@@ -57,6 +62,9 @@ export const INKS = {
 } as const;
 export type Ink = keyof typeof INKS;
 
+/** Whether these name a seal and an ink. */
+export const isLook = (seal: string, ink: string) => Object.hasOwn(SEALS, seal) && Object.hasOwn(INKS, ink);
+
 export type House = {
   tag: string;
   name: string;
@@ -78,14 +86,17 @@ export type JoinRequest = { wallet: string; tag: string; at: number };
 /** One wallet's time in one house. `to` is null while it's still there. */
 export type Stint = { wallet: string; tag: string; from: number; to: number | null };
 
+/** Every house, membership, lock and waiting request, as anyone can read them. */
 export type HousesState = {
   version: 1;
   houses: Record<string, House>; // by tag
   stints: Stint[];
   locks: Record<string, number>; // wallet → can't join another house before this time
-  lastAction: Record<string, number>; // wallet → time of its last signed action
   requests?: JoinRequest[]; // absent in state from before requests
 };
+
+/** The stored document: with each wallet's last signed action (last-action-rules.ts), which only the server needs. */
+export type HousesDoc = HousesState & { lastAction: LastAction };
 
 export type HouseAction =
   | { type: "found"; tag: string; name: string; seal: Seal; ink: Ink; motto: string; approve?: boolean; image?: string | null }
@@ -103,10 +114,22 @@ export type HouseAction =
   | { type: "seal"; seal: Seal; ink: Ink; image?: string | null }
   | { type: "approve"; approve: boolean };
 
-/** What the API knows that the rules can't: whether the acting wallet holds a Dojang right now. */
-export type HouseContext = { verified: boolean };
+/**
+ * What the API knows that the rules can't: whether the acting wallet holds a Dojang right now, and whether the picture
+ * it sent is outside this site's own store (server/own-picture.ts).
+ */
+export type HouseContext = DojangCheck & { foreignPicture?: boolean };
 
-export const emptyHouses = (): HousesState => ({ version: 1, houses: {}, stints: [], locks: {}, lastAction: {}, requests: [] });
+export const emptyHouses = (): HousesDoc => ({ version: 1, houses: {}, stints: [], locks: {}, lastAction: {}, requests: [] });
+
+/** The document without what only the server needs. */
+export function publicHouses(doc: HousesDoc): HousesState {
+  const { lastAction: _, ...state } = doc;
+  return state;
+}
+
+/** The house with this tag. A tag can come from anyone, so one like "constructor" must not find what every object has. */
+export const houseByTag = (state: HousesState, tag: string): House | undefined => (Object.hasOwn(state.houses, tag) ? state.houses[tag] : undefined);
 
 const LINK = /(https?:|www\.|\.(com|io|xyz|fun|net|org|gg|app|me|co|so|to|ly|kr|link)\b|@)/i;
 
@@ -131,9 +154,11 @@ export function checkMotto(motto: string): string | null {
 /** Pictures come only from Chimi's own image store (POST /api/upload), so a seal can't point anywhere else. */
 const IMAGE_RE = /^https:\/\/[a-z0-9]+\.public\.blob\.vercel-storage\.com\/chimi\/[A-Za-z0-9._-]{1,140}$/;
 
+const NOT_UPLOADED = "Upload the picture to Chimi first.";
+
 export function checkImage(image: string | null | undefined): string | null {
   if (image === null || image === undefined) return null;
-  return IMAGE_RE.test(image) ? null : "Upload the picture to Chimi first.";
+  return IMAGE_RE.test(image) ? null : NOT_UPLOADED;
 }
 
 /** A tag to start from: the initials of the name, or its first letters. */
@@ -146,7 +171,7 @@ export function suggestTag(name: string) {
 /** What the wallet signs. The API rebuilds it from the request, so the two must stay in step. */
 const policy = (approve: boolean | undefined) => (approve ? "I approve each one" : "anyone can join");
 
-export function houseMessage(action: HouseAction, wallet: string, time: number) {
+export function houseMessage(action: HouseAction, wallet: string, time: number, on: SignedOn) {
   const what =
     action.type === "found"
       ? `found [${action.tag}] ${action.name}\nSeal: ${action.seal} in ${action.ink}\nPicture: ${action.image ?? "none"}\nMotto: ${action.motto}\nNew members: ${policy(action.approve)}`
@@ -167,7 +192,7 @@ export function houseMessage(action: HouseAction, wallet: string, time: number) 
                     : action.type === "approve"
                       ? `set my house's new members to: ${policy(action.approve)}`
                       : "leave my house";
-  return `Chimi houses: ${what}\n\nWallet: ${wallet.toLowerCase()}\nTime: ${new Date(time).toISOString()}`;
+  return `Chimi houses: ${what}\n\n${signedOnLines(on)}\nWallet: ${wallet.toLowerCase()}\nTime: ${new Date(time).toISOString()}`;
 }
 
 export const currentStint = (state: HousesState, wallet: string) =>
@@ -191,9 +216,23 @@ export function lockedUntil(state: HousesState, wallet: string, now: number) {
   return until > now ? until : 0;
 }
 
-type Result = { state: HousesState } | { error: string; status: number };
+type Result = { state: HousesDoc } | Refusal;
 
-const fail = (error: string, status = 400): Result => ({ error, status });
+const fail = (error: string, status = 400): Refusal => ({ error, status });
+
+/** Whether a KST day ended while the wallet was in the house: only then can its points count there (scoreHouses). */
+const heldAtDayEnd = (s: Stint) => s.to === null || dayEndMs(today(s.from - 1)) < s.to;
+
+/**
+ * The stints worth keeping. A stay that was over before the day was never counts for the house, so joining and leaving
+ * over and over keeps at most one stint a day. A wallet's latest stays however short it was: the lock lets it go back
+ * to the house it just left.
+ */
+function keptStints(stints: Stint[]): Stint[] {
+  const latest = new Map<string, Stint>();
+  for (const s of stints) if (s.from > (latest.get(s.wallet)?.from ?? -Infinity)) latest.set(s.wallet, s);
+  return stints.filter((s) => heldAtDayEnd(s) || latest.get(s.wallet) === s);
+}
 
 /** Closes the wallet's stint; hands the house on, or closes an empty one. Mutates `s`. */
 function depart(s: HousesState, stint: Stint, now: number) {
@@ -207,12 +246,15 @@ function depart(s: HousesState, stint: Stint, now: number) {
 
 const NEED_DOJANG = "Get a Dojang on GIWA first: houses are for verified wallets.";
 
-/** Applies one signed action. Returns a new state, or why the action is refused. */
-export function applyAction(state: HousesState, walletIn: string, action: HouseAction, now: number, ctx: HouseContext): Result {
+const needDojang = (ctx: HouseContext) => (ctx.unknown ? fail(DOJANG_UNREAD, 503) : fail(NEED_DOJANG, 403));
+
+/** Applies one signed action. Returns a new state, the same one when nothing changes, or why the action is refused. */
+export function applyAction(state: HousesDoc, walletIn: string, action: HouseAction, now: number, ctx: HouseContext): Result {
   const wallet = walletIn.toLowerCase();
-  const s: HousesState = structuredClone(state);
-  // Lapsed requests, and requests to houses that have closed, go with every change.
+  const s: HousesDoc = structuredClone(state);
+  // Lapsed requests, requests to houses that have closed, and stints that can't count go with every change.
   s.requests = (s.requests ?? []).filter((r) => live(s, r, now));
+  s.stints = keptStints(s.stints);
   const dropRequest = (w: string) => {
     s.requests = s.requests!.filter((r) => r.wallet !== w);
   };
@@ -226,11 +268,12 @@ export function applyAction(state: HousesState, walletIn: string, action: HouseA
       const tag = action.tag.toUpperCase();
       const problem = checkName(action.name) ?? checkTag(tag) ?? checkMotto(action.motto.trim());
       if (problem) return fail(problem);
-      if (!(action.seal in SEALS) || !(action.ink in INKS)) return fail("Pick a seal and an ink.");
+      if (!isLook(action.seal, action.ink)) return fail("Pick a seal and an ink.");
       const imageProblem = checkImage(action.image);
       if (imageProblem) return fail(imageProblem);
-      if (!ctx.verified) return fail(NEED_DOJANG, 403);
-      if (s.houses[tag]) return fail(`[${tag}] is taken.`, 409);
+      if (action.image && ctx.foreignPicture) return fail(NOT_UPLOADED);
+      if (!ctx.verified) return needDojang(ctx);
+      if (houseByTag(s, tag)) return fail(`[${tag}] is taken.`, 409);
       const name = action.name.trim().replace(/\s+/g, " ");
       if (Object.values(s.houses).some((h) => !h.closedAt && h.name.toLowerCase() === name.toLowerCase())) {
         return fail(`A house called ${name} already exists.`, 409);
@@ -245,17 +288,16 @@ export function applyAction(state: HousesState, walletIn: string, action: HouseA
       return { state: s };
     }
     case "join": {
-      const house = s.houses[action.tag];
+      const house = houseByTag(s, action.tag);
       if (!house || house.closedAt) return fail("That house doesn't exist.", 404);
-      if (mine?.tag === house.tag) return fail(`You're already in [${house.tag}].`, 409);
-      if (!ctx.verified) return fail(NEED_DOJANG, 403);
+      if (mine?.tag === house.tag || (house.approve && requestOf(s, wallet, now)?.tag === house.tag)) return { state };
+      if (!ctx.verified) return needDojang(ctx);
       // The lock keeps a wallet from hopping between houses; going back to the one it just left is fine.
       const lastHouse = s.stints.filter((x) => x.wallet === wallet).sort((a, b) => b.from - a.from)[0]?.tag;
       if (lock && lastHouse !== house.tag) return lockError();
       if (membersOf(s, house.tag).length >= MAX_MEMBERS) return fail(`[${house.tag}] is full (${MAX_MEMBERS} members).`, 409);
       if (house.approve) {
         // A request: the head lets the wallet in (accept). One request at a time; asking here replaces any other.
-        if (requestOf(s, wallet, now)?.tag === house.tag) return fail(`You've already asked to join [${house.tag}].`, 409);
         if (requestsFor(s, house.tag, now).length >= MAX_REQUESTS) return fail(`[${house.tag}] has too many requests waiting. Try again later.`, 409);
         dropRequest(wallet);
         s.requests!.push({ wallet, tag: house.tag, at: now });
@@ -268,7 +310,7 @@ export function applyAction(state: HousesState, walletIn: string, action: HouseA
       return { state: s };
     }
     case "withdraw": {
-      if (!requestOf(s, wallet, now)) return fail("You have no request waiting.", 404);
+      if (!requestOf(s, wallet, now)) return { state };
       dropRequest(wallet);
       return { state: s };
     }
@@ -293,11 +335,13 @@ export function applyAction(state: HousesState, walletIn: string, action: HouseA
     }
     case "approve": {
       if (!head) return fail("Only the head of the house can choose how members join.", 403);
-      s.houses[mine!.tag]!.approve = action.approve;
+      const house = s.houses[mine!.tag]!;
+      if (!!house.approve === action.approve) return { state };
+      house.approve = action.approve;
       return { state: s };
     }
     case "leave": {
-      if (!mine) return fail("You're not in a house.", 409);
+      if (!mine) return { state };
       depart(s, mine, now);
       return { state: s };
     }
@@ -315,15 +359,21 @@ export function applyAction(state: HousesState, walletIn: string, action: HouseA
       if (!head) return fail("Only the head of the house can change the motto.", 403);
       const problem = checkMotto(action.motto.trim());
       if (problem) return fail(problem);
-      s.houses[mine!.tag]!.motto = action.motto.trim();
+      const house = s.houses[mine!.tag]!;
+      if (house.motto === action.motto.trim()) return { state };
+      house.motto = action.motto.trim();
       return { state: s };
     }
     case "seal": {
       if (!head) return fail("Only the head of the house can change the seal.", 403);
-      if (!(action.seal in SEALS) || !(action.ink in INKS)) return fail("Pick a seal and an ink.");
+      if (!isLook(action.seal, action.ink)) return fail("Pick a seal and an ink.");
       const imageProblem = checkImage(action.image);
       if (imageProblem) return fail(imageProblem);
       const house = s.houses[mine!.tag]!;
+      const samePicture = (action.image || null) === (house.image ?? null);
+      // The picture a house already has can stay, wherever it was uploaded.
+      if (action.image && !samePicture && ctx.foreignPicture) return fail(NOT_UPLOADED);
+      if (samePicture && house.seal === action.seal && house.ink === action.ink) return { state };
       Object.assign(house, { seal: action.seal, ink: action.ink });
       if (action.image) house.image = action.image;
       else delete house.image;
@@ -331,6 +381,48 @@ export function applyAction(state: HousesState, walletIn: string, action: HouseA
     }
   }
 }
+
+/** The operator closes a house (abuse, impersonation): everyone in it leaves, and requests to it go. */
+export function closeHouse(state: HousesDoc, tag: string, now: number): Result {
+  const house = houseByTag(state, tag);
+  if (!house || house.closedAt) return fail("no such house", 404);
+  return {
+    state: {
+      ...state,
+      houses: { ...state.houses, [tag]: { ...house, closedAt: now } },
+      stints: state.stints.map((x) => (x.tag === tag && x.to === null ? { ...x, to: now } : x)),
+      requests: (state.requests ?? []).filter((r) => r.tag !== tag),
+      lastAction: recentActions(state.lastAction, now, SIGNATURE_TTL_MS),
+    },
+  };
+}
+
+/** The key of the notice a head gets about a request: one per house and wallet, so asking again replaces it. */
+export const askedKey = (tag: string, wallet: string) => `house:ask:${tag}:${wallet}`;
+
+/**
+ * The "asked" notices a change has settled, by the head who got them: the request was accepted, turned down, withdrawn
+ * or dropped, its house closed, or someone else heads the house now. Notices from before askedKey end in the time of
+ * the request.
+ */
+export function settledAsks(before: HousesState, after: HousesState): { head: string; keys: string[] }[] {
+  const waiting = new Set((after.requests ?? []).map((r) => `${houseByTag(after, r.tag)?.head}:${askedKey(r.tag, r.wallet)}`));
+  const byHead = new Map<string, string[]>();
+  for (const r of before.requests ?? []) {
+    const head = houseByTag(before, r.tag)?.head;
+    const key = askedKey(r.tag, r.wallet);
+    if (!head || waiting.has(`${head}:${key}`)) continue;
+    byHead.set(head, [...(byHead.get(head) ?? []), key, `${key}:${r.at}`]);
+  }
+  return [...byHead].map(([head, keys]) => ({ head, keys }));
+}
+
+/**
+ * Whether a request a wallet made (`asked`, as its browser remembers it) stopped waiting without getting it into a
+ * house since: the head turned it down, or it lapsed.
+ */
+export const requestEnded = (state: HousesState, wallet: string, asked: { at: number }, now: number) =>
+  !requestOf(state, wallet, now) && !state.stints.some((s) => s.wallet === wallet.toLowerCase() && s.from >= asked.at);
 
 export type HouseMember = { wallet: string; since: number; season: number; live: number };
 

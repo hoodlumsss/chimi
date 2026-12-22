@@ -11,12 +11,13 @@ export type TraderRow = { wallet: string; points: number; rank?: number; followe
 
 export type TraderSort = "points" | "followers" | "today";
 
-/** A trade as far as this list cares: who, how much ETH, and when (unix seconds). */
-export type TraderTrade = { wallet: string; eth: number; time: number };
+/** A trade as far as this list cares: who, how much ETH, and when (unix seconds). Coins only `received` aren't one. */
+export type TraderTrade = { wallet: string; eth: number; time: number; received?: true };
 
 /**
- * One row per wallet the site knows of. A wallet without a Dojang earns no points, but it still traded, so everyone
- * the points book has seen belongs here, along with anyone followed and anyone in `trades` since `since`.
+ * One row per wallet the site knows of: everyone in the points book, anyone followed and anyone in `trades` since
+ * `since`. A wallet without a Dojang earns no points, but it still traded, so it is here for the day; the book keeps
+ * only those who earned after that (days closed a while ago also list the others).
  */
 export function traderRows(points: Points | null | undefined, follows: FollowsState | undefined, trades: readonly TraderTrade[], since: number): TraderRow[] {
   const out = new Map<string, TraderRow>();
@@ -38,7 +39,7 @@ export function traderRows(points: Points | null | undefined, follows: FollowsSt
   for (const wallet of Object.keys(file?.profiles ?? {})) row(wallet);
   for (const day of file?.days ?? []) {
     for (const wallet of Object.keys(day.points)) row(wallet);
-    for (const wallet of day.unverified) row(wallet);
+    for (const wallet of day.unverified ?? []) row(wallet);
   }
   for (const day of file?.open ?? []) for (const wallet of Object.keys(day.weights)) row(wallet);
   for (const [wallet, n] of followerCounts(follows)) row(wallet).followers = n;
@@ -48,7 +49,7 @@ export function traderRows(points: Points | null | undefined, follows: FollowsSt
     r.ledEth = led.eth;
   }
   for (const t of trades) {
-    if (t.time < since) continue;
+    if (t.time < since || t.received) continue;
     const r = row(t.wallet);
     r.todayEth += t.eth;
     r.trades += 1;

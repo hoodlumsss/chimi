@@ -8,11 +8,24 @@
  *   of chain twice changes nothing.
  * - Profit is what a wallet took out plus what it still holds, less what it put in. Tokens that arrived or left some
  *   other way (a transfer, a liquidity position) are not trades, so they show up only through the balance.
+ * - A buy someone else sent, with the coins paid to this wallet, is not this wallet's trade either (sale-rules.ts). It is
+ *   listed among the latest as `received` and counts nowhere: not as bought, not in the volume, not as a coin traded.
+ *   Trades recorded before the reader looked at who sent them carry no such mark.
  */
 export const LEDGER_VERSION = 1;
 
 /** How many of a wallet's latest trades are kept in full. The tallies cover every trade, however old. */
 export const RECENT_MAX = 200;
+/**
+ * And how many received buys, counted apart: sending someone coins must not push their own trades off the list.
+ */
+export const RECEIVED_MAX = 50;
+/**
+ * The cursor keeps the received buys of about two days (GIWA makes a block a second), more than the day of trades the
+ * pages read from the chain themselves, and at most RECEIVED_LIST_MAX of them.
+ */
+export const RECEIVED_BLOCKS = 2 * 86_400;
+export const RECEIVED_LIST_MAX = 500;
 
 export type Trade = {
   /** Unix seconds. */
@@ -27,6 +40,8 @@ export type Trade = {
   /** Whole tokens and whole ETH, not wei. */
   tokens: number;
   eth: number;
+  /** Someone else sent this buy and paid for it; the coins came here. */
+  received?: true;
 };
 
 /** Everything a wallet has done in one coin. */
@@ -48,7 +63,7 @@ export type WalletBook = {
   trades: number;
   volume: number; // ETH, both sides
   coins: Record<string, CoinTally>; // by token, lowercase
-  recent: Trade[]; // oldest first, at most RECENT_MAX
+  recent: Trade[]; // oldest first, at most RECENT_MAX of its own and RECEIVED_MAX received
   /** The last trade counted, as [block, position]. Anything at or before it is skipped. */
   mark: [number, number];
 };
@@ -64,7 +79,13 @@ export type LedgerCursor = {
   tokens: number; // factory coins the reader knows
   pools: Record<string, { token: string; wethIs0: boolean }>; // by pool, lowercase
   updatedAt: number; // ms
+  /** Every received buy from block `receivedFrom` on, oldest first. A cursor from before these were kept lacks both. */
+  received?: ReceivedBuy[];
+  receivedFrom?: number;
 };
+
+/** A received buy as the cursor keeps it: its key (sale-rules.ts tradeKey) and its block. */
+export type ReceivedBuy = { key: string; b: number };
 
 export const emptyWallet = (wallet: string): WalletBook => ({
   version: LEDGER_VERSION,
@@ -88,6 +109,11 @@ export function record(book: WalletBook, trade: Trade): boolean {
   const [block, index] = book.mark;
   if (trade.b < block || (trade.b === block && trade.i <= index)) return false;
   const token = trade.token.toLowerCase();
+  book.recent.push({ ...trade, token });
+  const alike = book.recent.filter((t) => !t.received === !trade.received);
+  if (alike.length > (trade.received ? RECEIVED_MAX : RECENT_MAX)) book.recent.splice(book.recent.indexOf(alike[0]!), 1);
+  book.mark = [trade.b, trade.i];
+  if (trade.received) return true;
   const tally = (book.coins[token] ??= emptyTally());
   if (trade.buy) {
     tally.bought += trade.tokens;
@@ -103,10 +129,34 @@ export function record(book: WalletBook, trade: Trade): boolean {
   book.last = trade.t;
   book.trades++;
   book.volume += trade.eth;
-  book.recent.push({ ...trade, token });
-  if (book.recent.length > RECENT_MAX) book.recent.splice(0, book.recent.length - RECENT_MAX);
-  book.mark = [trade.b, trade.i];
   return true;
+}
+
+/**
+ * Adds the received buys found up to `cursor.through` and drops those that are too old or too many, moving
+ * `receivedFrom` up to where the list is complete from. Adding one twice changes nothing. Mutates `cursor`.
+ */
+export function noteReceived(cursor: LedgerCursor, found: readonly ReceivedBuy[]) {
+  const since = cursor.through - RECEIVED_BLOCKS + 1;
+  const byKey = new Map([...(cursor.received ?? []), ...found].map((r) => [r.key, r]));
+  const list = [...byKey.values()].filter((r) => r.b >= since).sort((a, b) => a.b - b.b);
+  cursor.receivedFrom = Math.max(cursor.receivedFrom ?? cursor.start, since);
+  if (list.length > RECEIVED_LIST_MAX) {
+    const dropped = list.splice(0, list.length - RECEIVED_LIST_MAX);
+    cursor.receivedFrom = Math.max(cursor.receivedFrom, dropped.at(-1)!.b + 1);
+  }
+  cursor.received = list;
+}
+
+/**
+ * Sends a cursor from before received buys were kept back over the last two days, so the list covers them from the
+ * start. Reading the same blocks again changes no wallet's record: each skips what it has counted. Mutates `cursor`.
+ */
+export function startReceived(cursor: LedgerCursor) {
+  if (cursor.received) return;
+  cursor.through = Math.max(cursor.start - 1, cursor.through - RECEIVED_BLOCKS);
+  cursor.received = [];
+  cursor.receivedFrom = cursor.through + 1;
 }
 
 export type Position = {

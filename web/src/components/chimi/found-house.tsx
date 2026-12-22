@@ -190,7 +190,7 @@ export function FoundHouseDialog({ onClose, current }: { onClose: () => void; cu
   const needsPicture = mode === "picture" && !picture;
   const problems = { name: checkName(name), tag: checkTag(shownTag), motto: checkMotto(motto.trim()) };
   const ok = !problems.name && !problems.tag && !problems.motto && !needsPicture;
-  const noDojang = profile?.verified === false;
+  const noDojang = profile?.verified === false && !profile.unknown;
   const shownPicture = mode === "picture" ? picture : null;
 
   async function submit() {

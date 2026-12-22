@@ -1,6 +1,7 @@
 import { decodeEventLog, formatEther, pad, parseAbiItem, toEventSelector, zeroAddress, type Address } from "viem";
-import { POOL_FEE, erc20Abi, factoryAbi, giwaChain, isDeployed, poolAbi, type Deployment } from "@/lib/chimi/chain";
+import { POOL_FEE, dexesOf, erc20Abi, factoryAbi, giwaChain, isDeployed, poolAbi, type Deployment } from "@/lib/chimi/chain";
 import { publicClient } from "@/lib/chimi/client";
+import { markListed, markReceived, readReceived } from "@/lib/chimi/received";
 import { blocksOf, nameSellers, routerKept, sellersFromRawTransfers, sellersFromTransfers, type Unnamed as UnnamedSale } from "@/lib/chimi/sale-rules";
 
 export type Coin = {
@@ -68,10 +69,14 @@ export function estimatedOut(amountIn: bigint, priceWethPerToken: bigint, buying
  * the pools' creators are noted as coins load, and toSwap swaps the lock for the creator.
  */
 let creatorLock: string | undefined;
+/** Contracts that take a swap's output for someone else. Being paid to one of these doesn't make a buy "received". */
+let passers = new Set<string>();
 const creatorOfPool = new Map<string, Address>();
 
 function noteCreators(dep: Deployment, coins: Pick<Coin, "pool" | "creator">[]) {
   creatorLock = dep.creatorLock?.address.toLowerCase();
+  passers = new Set(dexesOf(dep).flatMap((d) => [d.swapRouter.toLowerCase(), d.positionManager.toLowerCase()]));
+  if (creatorLock) passers.add(creatorLock);
   for (const c of coins) creatorOfPool.set(c.pool.toLowerCase(), c.creator);
 }
 
@@ -80,6 +85,9 @@ function traderOf(recipient: Address, pool: string): Address {
   if (!creatorLock || recipient.toLowerCase() !== creatorLock) return recipient;
   return creatorOfPool.get(pool.toLowerCase()) ?? recipient;
 }
+
+/** A buy paid straight to a wallet: only the transaction's sender says whether that wallet made it (received.ts). */
+const paidToWallet = (swap: PoolSwap, recipient: Address | undefined) => swap.buy && recipient !== undefined && !passers.has(recipient.toLowerCase());
 
 export async function loadCoins(dep: Deployment): Promise<Coin[]> {
   if (!isDeployed(dep)) return [];
@@ -172,6 +180,8 @@ export type PoolSwap = {
   /** The trader: who received the coins on a buy, who sold them on a sale. */
   recipient: Address;
   buy: boolean;
+  /** Someone else sent this buy and had the coins paid to `recipient`: they received them, they didn't choose to buy. */
+  received?: true;
   tokenAmount: bigint;
   ethAmount: bigint;
   sqrtPriceX96: bigint;
@@ -333,6 +343,8 @@ type PoolRef = { pool: Address; tokenIs0: boolean; token?: Address };
 /** `loadSwapsFor`, and the block it read up to, so a later read can pick up from there (`loadSwapsSince`). */
 export async function loadSwapsThrough(pools: PoolRef[]): Promise<{ byPool: Map<string, PoolSwap[]>; through: bigint }> {
   const out = new Map<string, PoolSwap[]>(pools.map((p) => [p.pool.toLowerCase(), []]));
+  // On its way while the trades are read, so labelling them below needn't wait for it.
+  if (pools.length > 0) void readReceived();
   const latest = await publicClient.getBlock();
   if (pools.length === 0) return { byPool: out, through: latest.number };
   const side = new Map(pools.map((p) => [p.pool.toLowerCase(), p.tokenIs0]));
@@ -350,6 +362,7 @@ export async function loadSwapsThrough(pools: PoolRef[]): Promise<{ byPool: Map<
   );
   const seen = new Set<string>();
   const unnamed = new Map<bigint, Unnamed[]>();
+  const paid: PoolSwap[] = [];
   for (const { span, logs } of pages) {
     for (const log of logs) {
       const key = `${log.transactionHash}:${log.logIndex}`;
@@ -360,9 +373,10 @@ export async function loadSwapsThrough(pools: PoolRef[]): Promise<{ byPool: Map<
       const swap = toSwap(log, side.get(pool) ?? true, head, span.to);
       rows.push(swap);
       if (routerKept(swap, log.args.sender)) unnamed.set(span.to, [...(unnamed.get(span.to) ?? []), { swap, pool }]);
+      if (paidToWallet(swap, log.args.recipient)) paid.push(swap);
     }
   }
-  await sellersFromNode([...unnamed.values()].map((list) => ({ unnamed: list, tokens })));
+  await Promise.all([sellersFromNode([...unnamed.values()].map((list) => ({ unnamed: list, tokens }))), markReceived(paid)]);
   for (const rows of out.values()) rows.sort(bySwapOrder);
   return { byPool: out, through: latest.number };
 }
@@ -387,6 +401,7 @@ export async function loadSwapsSince(pools: PoolRef[], since: bigint): Promise<{
   const groups = Array.from({ length: Math.ceil(addresses.length / 300) }, (_, i) => addresses.slice(i * 300, (i + 1) * 300));
   const pages = await Promise.all(groups.map((address) => logLane(() => publicClient.getLogs({ address, event: swapEvent, fromBlock: since + 1n, toBlock: latest.number }))));
   const unnamed: Unnamed[] = [];
+  const paid: PoolSwap[] = [];
   for (const log of pages.flat()) {
     const pool = log.address.toLowerCase();
     const rows = out.get(pool);
@@ -394,8 +409,9 @@ export async function loadSwapsSince(pools: PoolRef[], since: bigint): Promise<{
     const swap = toSwap(log, side.get(pool) ?? true, head, latest.number);
     rows.push(swap);
     if (routerKept(swap, log.args.sender)) unnamed.push({ swap, pool });
+    if (paidToWallet(swap, log.args.recipient)) paid.push(swap);
   }
-  await sellersFromNode([{ unnamed, tokens }]);
+  await Promise.all([sellersFromNode([{ unnamed, tokens }]), markReceived(paid)]);
   for (const rows of out.values()) rows.sort(bySwapOrder);
   return { byPool: out, through: latest.number };
 }
@@ -489,6 +505,7 @@ export async function loadSwapWindow(pool: Address, tokenIs0: boolean, seconds: 
     const fromBlock = await blockSecondsAgo(latest, seconds);
     const rows: PoolSwap[] = [];
     const unnamed: Unnamed[] = [];
+    const paid: PoolSwap[] = [];
     const seen = new Set<string>();
     for (const log of await explorerLogs(pool, SWAP_TOPIC, fromBlock, latest.number)) {
       const key = `${log.transactionHash}:${log.logIndex}`;
@@ -512,8 +529,9 @@ export async function loadSwapWindow(pool: Address, tokenIs0: boolean, seconds: 
       };
       rows.push(swap);
       if (routerKept(swap, args.sender)) unnamed.push({ swap, pool });
+      if (paidToWallet(swap, args.recipient)) paid.push(swap);
     }
-    if (unnamed.length > 0) await sellersFromExplorer(unnamed, pool, token).catch(() => undefined);
+    await Promise.all([unnamed.length > 0 && sellersFromExplorer(unnamed, pool, token).catch(() => undefined), markListed(paid)]);
     rows.sort(bySwapOrder);
     return { swaps: rows, coveredFrom: now - seconds, source: "explorer" };
   } catch {

@@ -21,6 +21,7 @@ import { isAddress, type Address } from "viem";
 import deployment from "../../public/deployments.json";
 import { factoryAbi } from "@/lib/chimi/chain";
 import { coinIndex, hiddenEntry, mergePosts, newHandles, readTweet, xHandleOf, xSearches, xTime, type RawTweet, type XDoc, type XPost } from "@/lib/chimi/x-rules";
+import { refuseUnlessAdmin } from "@/server/admin";
 import { env } from "@/server/env";
 import { kvMGetJson, kvReady } from "@/server/kv";
 import { giwa } from "@/server/points";
@@ -205,8 +206,8 @@ export async function getX(request: Request) {
 
 /** Operator only: take a post or an account down, or put it back. */
 export async function postX(request: Request) {
-  const secret = env("CHIMI_ADMIN_TOKEN");
-  if (!secret || request.headers.get("authorization") !== `Bearer ${secret}`) return json({ error: "forbidden" }, 403);
+  const refused = await refuseUnlessAdmin(request);
+  if (refused) return refused;
   const body = (await request.json().catch(() => null)) as { admin?: unknown; id?: unknown; handle?: unknown } | null;
   const entry = body ? hiddenEntry(body) : undefined;
   if (!entry || (body?.admin !== "hide" && body?.admin !== "show")) return json({ error: "invalid request" }, 400);

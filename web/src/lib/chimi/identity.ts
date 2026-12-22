@@ -24,7 +24,10 @@ const upIdAbi = parseAbi([
   "function getLabel(bytes32 node) view returns (string)",
 ]);
 
-/** Each wallet's Dojang and up.id name, in two multicalls. Wallets come back lowercase. */
+/**
+ * Each wallet's Dojang and up.id name, in two multicalls. Wallets come back lowercase. A read the node refused is marked
+ * (`unknown`, `nameUnknown`), so nobody is treated as unverified because of a rate limit.
+ */
 export async function readProfiles(client: PublicClient, wallets: string[]): Promise<Record<string, Profile>> {
   const list = [...new Set(wallets.map((w) => w.toLowerCase() as Address))];
   if (list.length === 0) return {};
@@ -50,12 +53,15 @@ export async function readProfiles(client: PublicClient, wallets: string[]): Pro
   const at = Date.now();
   list.forEach((wallet, i) => {
     const row = first.slice(i * per, (i + 1) * per);
-    const verified = row.slice(0, attesters.length).some((r) => r.status === "success" && r.result === true);
+    const dojangs = row.slice(0, attesters.length);
+    const verified = dojangs.some((r) => r.status === "success" && r.result === true);
     const [active, token] = registry ? row.slice(attesters.length) : [];
     if (active?.status === "success" && active.result === true && token?.status === "success" && (token.result as bigint) > 0n) {
       named.push({ wallet, token: token.result as bigint });
     }
     out[wallet] = { name: null, verified, at };
+    if (!verified && dojangs.some((r) => r.status === "failure")) out[wallet].unknown = true;
+    if (registry && (active?.status === "failure" || (active?.result === true && token?.status === "failure"))) out[wallet].nameUnknown = true;
   });
   if (named.length > 0 && registry) {
     const labels = await client.multicall({
@@ -64,7 +70,8 @@ export async function readProfiles(client: PublicClient, wallets: string[]): Pro
     });
     named.forEach((n, i) => {
       const label = labels[i];
-      if (label?.status === "success" && /^[a-z0-9-]{1,40}$/.test(label.result)) out[n.wallet]!.name = `${label.result}.up.id`;
+      if (label?.status !== "success") out[n.wallet]!.nameUnknown = true;
+      else if (/^[a-z0-9-]{1,40}$/.test(label.result)) out[n.wallet]!.name = `${label.result}.up.id`;
     });
   }
   return out;

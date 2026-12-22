@@ -10,9 +10,12 @@
  * SOOP and kept for STATUS_TTL_MS per server. CHIMI_ADMIN_TOKEN lets the operator take a link down with that bearer
  * token: POST { admin: "remove", token }.
  */
+import { SIGNED_ON } from "@/lib/chimi/signed-on";
+import { RELOAD_AND_SIGN } from "@/lib/chimi/signed-on-rules";
 import { isAddress, isHex, type Address } from "viem";
 import deployment from "../../public/deployments.json";
 import { factoryAbi } from "@/lib/chimi/chain";
+import { signedOnce, type Refusal } from "@/lib/chimi/last-action-rules";
 import {
   STATUS_TTL_MS,
   STREAM_SIGNATURE_TTL_MS,
@@ -27,14 +30,16 @@ import {
   channelOf,
   statusUrl,
   streamMessage,
+  takeDown,
   type StreamAction,
   type StreamLink,
   type StreamStatus,
   type StreamView,
   type StreamsDoc,
 } from "@/lib/chimi/stream-rules";
+import { refuseUnlessAdmin } from "@/server/admin";
 import { giwa } from "@/server/points";
-import { docStore, json, rateLimited } from "@/server/store";
+import { WRITE_TRIES, docStore, json, rateLimited, writePause } from "@/server/store";
 
 const store = () => docStore<StreamsDoc>("chimi:streams:v1");
 
@@ -184,14 +189,15 @@ async function creatorOf(token: string): Promise<string | null> {
   return pool.creator && !/^0x0{40}$/i.test(pool.creator) ? pool.creator.toLowerCase() : null;
 }
 
-/** Writes the change, again if another one landed in between. */
-async function write(change: (doc: StreamsDoc) => StreamsDoc | { error: string; status: number }) {
+/** Writes the change, again if another one landed in between. The same document back means nothing to write. */
+async function write(change: (doc: StreamsDoc) => StreamsDoc | Refusal): Promise<StreamsDoc | Refusal> {
   const s = store();
-  for (let attempt = 0; attempt < 4; attempt++) {
+  for (let attempt = 0; attempt < WRITE_TRIES; attempt++) {
+    await writePause(attempt);
     const { doc, rev } = await s.load();
-    const next = change(doc ?? emptyStreams());
-    if ("error" in next) return next;
-    if (await s.save(next, rev)) return next;
+    const before = doc ?? emptyStreams();
+    const next = change(before);
+    if ("error" in next || next === before || (await s.save(next, rev))) return next;
   }
   return { error: "Busy. Try again.", status: 503 };
 }
@@ -205,16 +211,18 @@ export async function postStreams(request: Request) {
 
   // Operator: take a link down.
   if (body.admin !== undefined) {
-    const secret = process.env.CHIMI_ADMIN_TOKEN;
-    if (!secret || request.headers.get("authorization") !== `Bearer ${secret}`) return json({ error: "forbidden" }, 403);
+    const refused = await refuseUnlessAdmin(request);
+    if (refused) return refused;
     if (body.admin !== "remove") return json({ error: "invalid request" }, 400);
-    const out = await write((doc) => applyStream(doc, token, "operator", { type: "remove" }, Date.now()));
+    const out = await write((doc) => takeDown(doc, token, Date.now()));
     return "error" in out ? json({ error: out.error }, out.status) : json({ stream: null });
   }
 
   const action = asAction(body.action);
-  if (typeof body.wallet !== "string" || !isAddress(body.wallet, { strict: false }) || !action) return json({ error: "invalid request" }, 400);
-  if (typeof body.time !== "number" || typeof body.signature !== "string" || !isHex(body.signature)) return json({ error: "invalid signature" }, 400);
+  if (typeof body.wallet !== "string" || !isAddress(body.wallet, { strict: false }) || !action || typeof body.time !== "number" || !Number.isSafeInteger(body.time)) {
+    return json({ error: "invalid request" }, 400);
+  }
+  if (typeof body.signature !== "string" || !isHex(body.signature)) return json({ error: "invalid signature" }, 400);
   const wallet = body.wallet.toLowerCase();
   const time = body.time;
   if (Math.abs(Date.now() - time) > STREAM_SIGNATURE_TTL_MS) return json({ error: "That signature has expired. Try again." }, 401);
@@ -229,9 +237,9 @@ export async function postStreams(request: Request) {
   if (creator !== wallet) return json({ error: "Only the wallet that launched this coin can link its stream." }, 403);
   // verifyMessage also accepts smart-account wallets, which sign differently from a plain key.
   const valid = await giwa()
-    .verifyMessage({ address: wallet as Address, message: streamMessage(action, token, wallet, time), signature: body.signature })
+    .verifyMessage({ address: wallet as Address, message: streamMessage(action, token, wallet, time, SIGNED_ON), signature: body.signature })
     .catch(() => false);
-  if (!valid) return json({ error: "The signature doesn't match the wallet." }, 401);
+  if (!valid) return json({ error: RELOAD_AND_SIGN }, 401);
 
   // A link that leads nowhere is refused now, not discovered by viewers later.
   let status: StreamStatus | null = null;
@@ -240,13 +248,9 @@ export async function postStreams(request: Request) {
     if (!status) return json({ error: `Couldn't find that ${action.link.kind} on ${platformName(action.link.platform)}.` }, 404);
   }
 
-  const out = await write((doc) => {
-    // A wallet's signed actions must come in time order, so a signature can't be replayed.
-    if ((doc.lastAction[wallet] ?? 0) >= time) return { error: "That signature was already used.", status: 409 };
-    const next = applyStream(doc, token, wallet, action, Date.now());
-    if (!("error" in next)) next.lastAction[wallet] = time;
-    return next;
-  });
+  const out = await write((doc) =>
+    signedOnce(doc, { wallet, time }, Date.now(), STREAM_SIGNATURE_TTL_MS, (current) => applyStream(current, token, wallet, action, Date.now())),
+  );
   if ("error" in out) return json({ error: out.error }, out.status);
   return json({ stream: action.type === "set" ? viewOf(token, action.link, status) : null });
 }

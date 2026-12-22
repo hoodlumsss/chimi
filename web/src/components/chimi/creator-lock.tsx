@@ -4,9 +4,11 @@ import { giwaChain } from "@/lib/chimi/chain";
 import { claimableAt, describeSchedule, lockState, lockTokens, pctOfSupply, unlockedAt, type CreatorLock } from "@/lib/chimi/creator-lock-rules";
 import { useCreatorLockAddress, useTokenLocks } from "@/lib/chimi/creator-lock";
 import { short, shortAddr } from "@/lib/chimi/market";
+import { NotConfirmed } from "@/lib/chimi/tx";
 import { IconExternal, IconLock } from "@/components/chimi/icons";
 import { useChimi } from "@/components/chimi/provider";
 import { toast } from "@/components/chimi/toast";
+import { SentNote, toastSent } from "@/components/chimi/trade-done";
 import { Blockie, Note } from "@/components/chimi/ui";
 import { useNow } from "@/components/chimi/rewards-bits";
 
@@ -66,6 +68,7 @@ export function LockRow({
   const lockAddress = useCreatorLockAddress();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [unconfirmed, setUnconfirmed] = useState<string>();
   // While a lock is releasing, read it every second so the unlocked amount climbs on screen.
   const releasing = Date.now() / 1000 >= l.cliffEnd && Date.now() / 1000 < l.vestEnd;
   const tick = useNow(releasing ? 1000 : 60_000);
@@ -79,11 +82,17 @@ export function LockRow({
   async function claim() {
     setBusy(true);
     setError(null);
+    setUnconfirmed(undefined);
     try {
       const { amount } = await claimLock(l.id);
       toast({ kind: "good", title: `Claimed ${lockTokens(amount)} ${symbol}`, body: "It’s in your wallet." });
       onClaimed();
     } catch (e) {
+      if (e instanceof NotConfirmed) {
+        setUnconfirmed(e.hash);
+        toastSent(e.hash);
+        return;
+      }
       const text = short(e);
       setError(/reject|denied|cancel/i.test(text) ? "You cancelled the claim." : text);
     } finally {
@@ -139,6 +148,10 @@ export function LockRow({
           {error ? (
             <Note kind="bad" className="mt-1.5">
               {error}
+            </Note>
+          ) : unconfirmed ? (
+            <Note className="mt-1.5">
+              <SentNote hash={unconfirmed} />
             </Note>
           ) : null}
         </div>

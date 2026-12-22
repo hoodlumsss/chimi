@@ -141,13 +141,9 @@ function Line({ row, fresh, profiles, symbol, onPick }: { row: InboxRow; fresh: 
         <>
           {name} asked to join <span className="font-semibold text-fg">[{row.tag}]</span>
         </>
-      ) : row.what === "accepted" ? (
-        <>
-          {name} let you into <span className="font-semibold text-fg">[{row.tag}]</span>
-        </>
       ) : (
         <>
-          {name} turned down your request to join <span className="font-semibold text-fg">[{row.tag}]</span>
+          {name} let you into <span className="font-semibold text-fg">[{row.tag}]</span>
         </>
       )
     ) : (
@@ -161,9 +157,7 @@ function Line({ row, fresh, profiles, symbol, onPick }: { row: InboxRow; fresh: 
       : row.kind === "house"
         ? row.what === "asked"
           ? "Accept or turn it down on the house’s page"
-          : row.what === "accepted"
-            ? "Your points count for the house from today"
-            : null
+          : "Your points count for the house from today"
       : row.kind === "follow"
         ? "Their buys after yours earn you points"
         : row.text

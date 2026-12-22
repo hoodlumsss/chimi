@@ -15,9 +15,16 @@ import {
   watchUrl,
   channelOf,
   watchingCount,
+  STREAM_SIGNATURE_TTL_MS,
+  takeDown,
+  type StreamAction,
   type StreamLink,
   type StreamStatus,
+  type StreamsDoc,
 } from "../src/lib/chimi/stream-rules.ts";
+import { signedOnce } from "../src/lib/chimi/last-action-rules.ts";
+
+const ON = { site: "www.chimi.club", network: "GIWA Sepolia", chainId: 91342 };
 
 const NOW = 1_800_000_000_000;
 const yt = (ref: string, kind: "channel" | "video" = "channel"): StreamLink => ({ platform: "youtube", kind, ref });
@@ -154,25 +161,52 @@ test("SOOP's station: live, offline, 19+, password, and no such streamer", () =>
 });
 
 test("the signed message names the coin, the link, the wallet and the time", () => {
-  const msg = streamMessage({ type: "set", link: soop("muse0116") }, "0xABC0000000000000000000000000000000000001", "0xDEF0000000000000000000000000000000000002", NOW);
+  const msg = streamMessage({ type: "set", link: soop("muse0116") }, "0xABC0000000000000000000000000000000000001", "0xDEF0000000000000000000000000000000000002", NOW, ON);
   assert.equal(
     msg,
-    "Chimi stream: show SOOP muse0116 on 0xabc0000000000000000000000000000000000001\n\nWallet: 0xdef0000000000000000000000000000000000002\nTime: 2027-01-15T08:00:00.000Z",
+    "Chimi stream: show SOOP muse0116 on 0xabc0000000000000000000000000000000000001\n\nSite: www.chimi.club\nNetwork: GIWA Sepolia (91342)\nWallet: 0xdef0000000000000000000000000000000000002\nTime: 2027-01-15T08:00:00.000Z",
   );
-  assert.match(streamMessage({ type: "remove" }, "0xABC0000000000000000000000000000000000001", "0xd", NOW), /^Chimi stream: remove the stream from 0xabc0/);
+  assert.match(streamMessage({ type: "remove" }, "0xABC0000000000000000000000000000000000001", "0xd", NOW, ON), /^Chimi stream: remove the stream from 0xabc0/);
   assert.equal(describeLink(yt("channel/UCSJ4gkVC6NrvII8umztf0Ow")), "YouTube UCSJ4gkVC6NrvII8umztf0Ow");
 });
 
-test("linking replaces, removing deletes, removing nothing is refused", () => {
+test("linking replaces and removing deletes", () => {
   const coin = "0xAbC0000000000000000000000000000000000001";
   const one = applyStream(emptyStreams(), coin, "0xD", { type: "set", link: soop("muse0116") }, NOW);
-  assert.ok(!("error" in one));
   assert.deepEqual(one.links[coin.toLowerCase()], { link: soop("muse0116"), by: "0xd", at: NOW });
   const two = applyStream(one, coin, "0xd", { type: "set", link: yt("@LofiGirl") }, NOW + 1);
-  assert.ok(!("error" in two));
   assert.equal(two.links[coin.toLowerCase()]!.link.platform, "youtube");
   const gone = applyStream(two, coin, "0xd", { type: "remove" }, NOW + 2);
-  assert.ok(!("error" in gone));
   assert.deepEqual(gone.links, {});
-  assert.deepEqual(applyStream(gone, coin, "0xd", { type: "remove" }, NOW + 3), { error: "This coin has no stream linked.", status: 404 });
+});
+
+test("linking the same channel again, or removing nothing, leaves the document as it is", () => {
+  const coin = "0xabc0000000000000000000000000000000000001";
+  const one = applyStream(emptyStreams(), coin, "0xd", { type: "set", link: soop("muse0116") }, NOW);
+  assert.equal(applyStream(one, coin, "0xD", { type: "set", link: soop("muse0116") }, NOW + 1), one);
+  assert.notEqual(applyStream(one, coin, "0xd", { type: "set", link: soop("other01") }, NOW + 1), one);
+  const none = emptyStreams();
+  assert.equal(applyStream(none, coin, "0xd", { type: "remove" }, NOW), none);
+});
+
+test("the operator takes a link down, and hears when there is none", () => {
+  const coin = "0xabc0000000000000000000000000000000000001";
+  const lastAction = { "0xd": NOW, "0xe": NOW - 3 * STREAM_SIGNATURE_TTL_MS };
+  const one = { ...applyStream(emptyStreams(), coin, "0xd", { type: "set", link: soop("muse0116") }, NOW), lastAction };
+  const down = takeDown(one, coin, NOW);
+  assert.ok(!("error" in down));
+  assert.deepEqual([down.links, down.lastAction], [{}, { "0xd": NOW }]);
+  assert.deepEqual(takeDown(down, coin, NOW), { error: "This coin has no stream linked.", status: 404 });
+});
+
+test("a link's signature works once, and old signing times go from the document", () => {
+  const coin = "0xabc0000000000000000000000000000000000001";
+  const send = (doc: StreamsDoc, action: StreamAction, time: number, now: number) =>
+    signedOnce(doc, { wallet: "0xd", time }, now, STREAM_SIGNATURE_TTL_MS, (d) => applyStream(d, coin, "0xd", action, now));
+  const set = send({ ...emptyStreams(), lastAction: { "0xe": NOW - 3 * STREAM_SIGNATURE_TTL_MS } }, { type: "set", link: soop("muse0116") }, NOW, NOW);
+  assert.ok(!("error" in set));
+  assert.deepEqual(set.lastAction, { "0xd": NOW });
+  const gone = send(set, { type: "remove" }, NOW + 1, NOW + 1);
+  assert.ok(!("error" in gone));
+  assert.deepEqual(send(gone, { type: "set", link: soop("muse0116") }, NOW, NOW + 2), { error: "That signature was already used.", status: 409 });
 });

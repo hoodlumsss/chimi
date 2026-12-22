@@ -13,6 +13,7 @@
  *   lets this browser like and unlike as the wallet for PASS_TTL_MS, so a like is one press and not a wallet popup.
  *   The pass allows nothing else; writing and deleting still take a signature each.
  */
+import { signedOnLines, type SignedOn } from "./signed-on-rules.ts";
 export const COMMENTS_VERSION = 1;
 export const MAX_LENGTH = 280;
 export const MAX_KEPT = 500;
@@ -72,8 +73,8 @@ export type CommentsView = {
   writable: boolean;
 };
 
-/** What the API knows that the rules can't: whether the acting wallet holds a Dojang right now. */
-export type CommentContext = { verified: boolean };
+/** What the API knows that the rules can't: whether the acting wallet holds a Dojang right now. `unknown` when the chain didn't say. */
+export type CommentContext = { verified: boolean; unknown?: boolean };
 
 export const emptyComments = (token: string): CommentsDoc => ({ version: COMMENTS_VERSION, token: token.toLowerCase(), items: [], lastAction: {} });
 
@@ -101,8 +102,14 @@ export function checkText(text: string): string | null {
   return null;
 }
 
+/**
+ * Whether this can be the time in a signed message: whole milliseconds. The message shows no smaller part, so a time
+ * with a fraction would let one signature pass as several.
+ */
+export const isSignedTime = (time: unknown): time is number => Number.isSafeInteger(time);
+
 /** What the wallet signs. The API rebuilds it from the request, so the two must stay in step. */
-export function commentMessage(action: SignedAction, token: string, wallet: string, time: number) {
+export function commentMessage(action: SignedAction, token: string, wallet: string, time: number, on: SignedOn) {
   const coin = token.toLowerCase();
   const what =
     action.type === "delete"
@@ -110,17 +117,17 @@ export function commentMessage(action: SignedAction, token: string, wallet: stri
       : action.replyTo
         ? `reply to ${action.replyTo} on ${coin}:\n${cleanText(action.text)}`
         : `say on ${coin}:\n${cleanText(action.text)}`;
-  return `Chimi comments: ${what}\n\nWallet: ${wallet.toLowerCase()}\nTime: ${new Date(time).toISOString()}`;
+  return `Chimi comments: ${what}\n\n${signedOnLines(on)}\nWallet: ${wallet.toLowerCase()}\nTime: ${new Date(time).toISOString()}`;
 }
 
 /** What the wallet signs once to like from this browser until `until`. It names what it allows, and nothing else. */
-export function likePassMessage(wallet: string, until: number) {
-  return `Chimi likes: let this browser like and unlike comments as me until ${new Date(until).toISOString()}\n\nIt can't post, follow, trade or move anything.\n\nWallet: ${wallet.toLowerCase()}`;
+export function likePassMessage(wallet: string, until: number, on: SignedOn) {
+  return `Chimi likes: let this browser like and unlike comments as me until ${new Date(until).toISOString()}\n\nIt can't post, follow, trade or move anything.\n\n${signedOnLines(on)}\nWallet: ${wallet.toLowerCase()}`;
 }
 
 /** Why a pass can't be used at `now`, or null when it can. A pass for longer than PASS_TTL_MS is never honoured. */
 export function checkPass(until: number, now: number): string | null {
-  if (!Number.isFinite(until) || until <= now) return "Your like pass has run out. Like again to renew it.";
+  if (!isSignedTime(until) || until <= now) return "Your like pass has run out. Like again to renew it.";
   if (until - now > PASS_TTL_MS + SIGNATURE_TTL_MS) return "That pass is for too long.";
   return null;
 }
@@ -130,21 +137,27 @@ export type CommentEffect =
   | { type: "comment"; comment: Comment }
   /** `parent` is the comment answered; `root` the top-level comment of its thread (the same one, or above it). */
   | { type: "reply"; comment: Comment; parent: Comment; root: Comment }
-  | { type: "like"; comment: Comment; by: string };
+  | { type: "like"; comment: Comment; by: string }
+  /** The like was taken back, so whoever was told of it no longer needs to be. */
+  | { type: "unlike"; comment: Comment; by: string };
 
 type Result = { doc: CommentsDoc; effect?: CommentEffect } | { error: string; status: number };
 
 export const NEED_DOJANG = "Get a Dojang on GIWA first: only verified wallets can comment.";
 export const NEED_DOJANG_TO_LIKE = "Get a Dojang on GIWA first: only verified wallets can like.";
+export const DOJANG_UNREAD = "Couldn't reach GIWA to check your Dojang. Try again.";
 
 /**
  * Applies one signed action. `time` is when it arrived, by the server's clock rather than the wallet's, so the wait
  * between comments and their order can't be bent by signing with another time.
- * Returns a new document, or why the action is refused.
+ * Returns a new document, or why the action is refused. When the action changes nothing, the document that comes back is
+ * the very one given, so there is nothing to write.
  */
 export function applyComment(doc: CommentsDoc, walletIn: string, action: CommentAction, time: number, ctx: CommentContext): Result {
   const wallet = walletIn.toLowerCase();
   const next = structuredClone(doc);
+  // A Dojang that couldn't be read isn't a missing one.
+  const unverified = (need: string) => (ctx.unknown ? { error: DOJANG_UNREAD, status: 503 } : { error: need, status: 403 });
   if (action.type === "delete") {
     const found = next.items.find((c) => c.id === action.id);
     if (!found) return { error: "That comment is already gone.", status: 404 };
@@ -154,26 +167,27 @@ export function applyComment(doc: CommentsDoc, walletIn: string, action: Comment
     return { doc: next };
   }
   if (action.type === "unlike") {
+    const found = next.items.find((c) => c.id === action.id);
+    const likes = next.likes ?? {};
+    const by = (found && likes[found.id]) ?? [];
     // Taking back a like you never gave changes nothing, and isn't an error.
-    const rest = (next.likes?.[action.id] ?? []).filter((w) => w !== wallet);
-    if (next.likes) {
-      if (rest.length > 0) next.likes[action.id] = rest;
-      else delete next.likes[action.id];
-    }
-    return { doc: next };
+    if (!found || !by.includes(wallet)) return { doc };
+    if (by.length > 1) likes[found.id] = by.filter((w) => w !== wallet);
+    else delete likes[found.id];
+    return { doc: next, effect: { type: "unlike", comment: found, by: wallet } };
   }
   if (action.type === "like") {
     const found = next.items.find((c) => c.id === action.id);
     if (!found) return { error: "That comment is gone.", status: 404 };
     if (found.wallet === wallet) return { error: "You can't like your own comment.", status: 400 };
     const by = next.likes?.[action.id] ?? [];
-    if (by.includes(wallet)) return { doc: next };
-    if (!ctx.verified) return { error: NEED_DOJANG_TO_LIKE, status: 403 };
+    if (by.includes(wallet)) return { doc };
+    if (!ctx.verified) return unverified(NEED_DOJANG_TO_LIKE);
     if (by.length >= MAX_LIKES) return { error: "That comment has all the likes it can hold.", status: 409 };
     (next.likes ??= {})[action.id] = [...by, wallet];
     return { doc: next, effect: { type: "like", comment: found, by: wallet } };
   }
-  if (!ctx.verified) return { error: NEED_DOJANG, status: 403 };
+  if (!ctx.verified) return unverified(NEED_DOJANG);
   const text = cleanText(action.text);
   const problem = checkText(text);
   if (problem) return { error: problem, status: 400 };
@@ -247,6 +261,27 @@ export function likesOf(doc: CommentsDoc | null, ids: readonly string[], wallet?
     if (who && by.includes(who)) liked.push(id);
   }
   return { likes, liked };
+}
+
+/** A comment as the home feed shows it: with its coin, its likes, and how many answers it has. */
+export type RecentComment = Comment & { token: string; likes: number; liked: boolean; replies: number };
+
+/**
+ * The newest `limit` comments across these coins, newest first. A coin without comments, or whose document can't be
+ * read, adds nothing and doesn't hold up the others. `wallet` is who is asking, when they said.
+ */
+export function recentOf(coins: readonly { token: string; doc: CommentsDoc | null }[], limit: number, wallet?: string): RecentComment[] {
+  const who = wallet?.toLowerCase();
+  return coins
+    .flatMap(({ token, doc }) => {
+      const items = Array.isArray(doc?.items) ? doc.items : [];
+      return items.slice(-limit).map((comment) => {
+        const by = doc?.likes?.[comment.id] ?? [];
+        return { ...comment, token, likes: by.length, liked: !!who && by.includes(who), replies: items.filter((c) => c.replyTo === comment.id).length };
+      });
+    })
+    .sort((a, b) => b.time - a.time)
+    .slice(0, limit);
 }
 
 /** Takes a comment out, whoever wrote it. For the site's operator. */

@@ -2,7 +2,7 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { useMemo, useState } from "react";
 import { DOJANG_URL } from "@/lib/chimi/identity";
 import { houseOfWallet } from "@/lib/chimi/house-rules";
-import { DAILY_POOL, LEAD_SHARE, LEAGUES, dayEndMs, dayLabel, leagueOf, today, type Points, type Standing } from "@/lib/chimi/points-rules";
+import { DAILY_POOL, LEAD_SHARE, LEAGUES, MIN_TRADE_ETH, dayEndMs, dayLabel, leagueOf, today, type Points, type Standing } from "@/lib/chimi/points-rules";
 import { fmtPoints, useHouses, useMyProfile, usePoints } from "@/lib/chimi/rewards";
 import { IconChevronRight, IconSearch } from "@/components/chimi/icons";
 import { FlywheelCard } from "@/components/chimi/flywheel-card";
@@ -50,6 +50,7 @@ function PointsPage() {
   const q = query.trim().toLowerCase();
   const shown = q ? rows.filter((r) => r.wallet.includes(q) || profiles[r.wallet]?.name?.includes(q) || houseOf.get(r.wallet)?.tag.toLowerCase() === q) : rows;
   const live = points?.live;
+  const waitingDay = points?.file.open.find((d) => d.held !== undefined)?.day;
   const endsIn = now === null ? null : dayEndMs(live?.day ?? today(now)) - now;
   const behind = points && now !== null ? now - points.file.throughTs * 1000 > 15 * 60_000 : false;
 
@@ -116,6 +117,12 @@ function PointsPage() {
             {board === "today" && live ? (
               <p className="border-b border-line/70 bg-raise/40 px-5 py-2.5 text-xs text-muted">
                 An estimate if the day ended now. {live.volume.toFixed(3)} ETH has counted so far today.
+              </p>
+            ) : null}
+            {board !== "today" && waitingDay ? (
+              <p className="border-b border-line/70 bg-raise/40 px-5 py-2.5 text-xs text-muted">
+                {dayLabel(waitingDay)} is still being worked out. Its points are added once GIWA has answered about every trader’s Dojang, or after six hours
+                going by the last answers it gave.
               </p>
             ) : null}
             <BoardRows rows={shown} total={rows.length} board={board} points={points ?? null} loading={loading} houseOf={houseOf} query={q} />
@@ -273,10 +280,10 @@ function YourCard({ points, loading, houseOf }: { points: Points | null; loading
   const season = points?.season.find((s) => s.wallet === me);
   const todayRow = points?.live?.standings.find((s) => s.wallet === me);
   const tradedToday = !!points?.file.open.find((d) => d.day === points.live?.day)?.weights[me];
-  const missed = points?.file.days.filter((d) => d.unverified.includes(me)).length ?? 0;
   const league = season ? leagueOf(season.rank, points!.season.length) : null;
   const house = houseOf.get(me);
-  const verified = profile?.verified ?? points?.file.profiles[me]?.verified;
+  // A Dojang the chain didn't answer about is not a missing one: what the book knows stands meanwhile.
+  const verified = (profile?.unknown ? undefined : profile?.verified) ?? points?.file.profiles[me]?.verified;
   const name = profile?.name ?? points?.file.profiles[me]?.name;
 
   return (
@@ -308,9 +315,7 @@ function YourCard({ points, loading, houseOf }: { points: Points | null; loading
               Only wallets with a GIWA Dojang earn points.
               {tradedToday
                 ? " You’ve traded today: get one before midnight in Seoul and today counts."
-                : missed > 0
-                  ? ` You traded on ${missed} day${missed === 1 ? "" : "s"} without one.`
-                  : " It’s free, and checked when each day closes."}
+                : " It’s free, and checked when each day closes."}
             </p>
             <div className="mt-3 flex items-center gap-2">
               <a href={DOJANG_URL} target="_blank" rel="noreferrer" className="btn btn-sm btn-primary">
@@ -350,7 +355,7 @@ function YourCard({ points, loading, houseOf }: { points: Points | null; loading
 
 function HowItWorks() {
   const items = [
-    ["매일", "A pool every day", `${fmtPoints(DAILY_POOL)} points are shared out at midnight in Seoul, by how much ETH each wallet bought and sold on Chimi coins that day.`],
+    ["매일", "A pool every day", `${fmtPoints(DAILY_POOL)} points are shared out at midnight in Seoul, by how much ETH each wallet bought and sold on Chimi coins that day. Trades under ${MIN_TRADE_ETH} ETH don’t count, and neither do coins another wallet bought for you.`],
     ["창작", "Creators earn too", "Launch a coin and earn 10% of what other wallets trade on it. Your own trades on your own coin don’t count."],
     ["선도", "Lead the way", `When someone who follows you buys a coin within a day of your own buy, you earn ${LEAD_SHARE * 100}% of theirs, up to the size of yours. It costs them nothing.`],
     ["도장", "Dojang only", "Only wallets with a GIWA Dojang share the pool, so one person can’t farm it with a hundred wallets. It’s checked when each day closes."],

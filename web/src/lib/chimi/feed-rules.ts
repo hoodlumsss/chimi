@@ -7,8 +7,15 @@
 
 import type { XPost } from "./x-rules.ts";
 
-/** One buy or sale. `key` is the transaction and its place in it, so a trade read twice is one trade. */
-export type FeedTrade = { key: string; time: number; wallet: string; token: string; buy: boolean; tokens: number; eth: number; tx: string };
+/**
+ * One buy or sale. `key` is the transaction and its place in it, so a trade read twice is one trade. `received`: someone
+ * else sent this buy and had the coins paid to `wallet` (sale-rules.ts). It is still a trade on the coin, but nothing
+ * here treats it as something that wallet did.
+ */
+export type FeedTrade = { key: string; time: number; wallet: string; token: string; buy: boolean; tokens: number; eth: number; tx: string; received?: true };
+
+/** Someone buying for themselves. */
+const ownBuy = (t: FeedTrade) => t.buy && !t.received;
 
 export type FeedLaunch = { token: string; creator: string; time: number };
 
@@ -22,9 +29,10 @@ export type TradeItem = { kind: "trade"; followed: boolean; mine: boolean; large
 
 /**
  * Several trades on one coin in quick succession, shown as one card. `trades` is newest first; `time` is the
- * newest of them and `since` the oldest; `wallets` are the traders, biggest spender first.
+ * newest of them and `since` the oldest; `wallets` are the traders, biggest spender first. Received buys are counted
+ * apart: `wallets` and `eth` leave them out, unless there is nothing else in the run.
  */
-export type BurstItem = { kind: "burst"; key: string; time: number; since: number; token: string; trades: TradeItem[]; wallets: string[]; buys: number; sells: number; eth: number };
+export type BurstItem = { kind: "burst"; key: string; time: number; since: number; token: string; trades: TradeItem[]; wallets: string[]; buys: number; sells: number; received: number; eth: number };
 
 export type FeedItem =
   | TradeItem
@@ -64,7 +72,7 @@ const newestFirst = (a: { time: number; key: string }, b: { time: number; key: s
 
 /** The biggest buy since `since`, when there were enough buys for that to mean something. */
 export function largestBuy(trades: FeedTrade[], since: number): string | undefined {
-  const buys = trades.filter((t) => t.buy && t.time >= since);
+  const buys = trades.filter((t) => ownBuy(t) && t.time >= since);
   if (buys.length < MIN_BUYS_FOR_LARGEST) return undefined;
   return buys.reduce((top, t) => (t.eth > top.eth ? t : top)).key;
 }
@@ -74,7 +82,7 @@ export function buyCounts(trades: FeedTrade[]): Map<string, number> {
   const seen = new Map<string, number>();
   const out = new Map<string, number>();
   for (const t of [...trades].sort((a, b) => a.time - b.time || (a.key < b.key ? -1 : 1))) {
-    if (!t.buy) continue;
+    if (!ownBuy(t)) continue;
     const id = `${lower(t.wallet)}:${lower(t.token)}`;
     const n = (seen.get(id) ?? 0) + 1;
     seen.set(id, n);
@@ -109,7 +117,7 @@ export function copies(trades: FeedTrade[], me: string | undefined, followers: r
   if (!me || followers.length === 0) return [];
   const mine = lower(me);
   const fans = new Set(followers.map(lower));
-  const buys = trades.filter((t) => t.buy).sort((a, b) => a.time - b.time || (a.key < b.key ? -1 : 1));
+  const buys = trades.filter(ownBuy).sort((a, b) => a.time - b.time || (a.key < b.key ? -1 : 1));
   const led = new Map<string, { lead: FeedTrade; by: string[]; time: number }>();
   const counted = new Set<string>();
   const latestMine = new Map<string, FeedTrade>();
@@ -161,7 +169,7 @@ export function buildFeed(input: FeedInput): FeedItem[] {
     if (seen.has(t.key)) continue;
     seen.add(t.key);
     const wallet = lower(t.wallet);
-    items.push({ ...t, kind: "trade", wallet, token: lower(t.token), followed: followed.has(wallet), mine: wallet === me, largest: t.key === largest, nth: nth.get(t.key) ?? 0 });
+    items.push({ ...t, kind: "trade", wallet, token: lower(t.token), followed: followed.has(wallet) && !t.received, mine: wallet === me, largest: t.key === largest, nth: nth.get(t.key) ?? 0 });
   }
 
   // A creator's earlier coins say something about a new one, so count them.
@@ -234,10 +242,10 @@ export function groupBursts(items: FeedItem[], gapS = BURST_GAP_S, spanS = BURST
     const close = () => {
       if (run.length >= min) {
         const spent = new Map<string, number>();
-        for (const t of run) {
-          folded.add(t.key);
-          spent.set(t.wallet, (spent.get(t.wallet) ?? 0) + t.eth);
-        }
+        const own = run.filter((t) => !t.received);
+        const told = own.length > 0 ? own : run;
+        for (const t of run) folded.add(t.key);
+        for (const t of told) spent.set(t.wallet, (spent.get(t.wallet) ?? 0) + t.eth);
         bursts.push({
           kind: "burst",
           // Named for its first trade, so the card stays the same card as more trades join it.
@@ -247,9 +255,10 @@ export function groupBursts(items: FeedItem[], gapS = BURST_GAP_S, spanS = BURST
           token,
           trades: [...run].reverse(),
           wallets: [...spent.entries()].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).map(([wallet]) => wallet),
-          buys: run.filter((t) => t.buy).length,
-          sells: run.filter((t) => !t.buy).length,
-          eth: run.reduce((sum, t) => sum + t.eth, 0),
+          buys: own.filter((t) => t.buy).length,
+          sells: own.filter((t) => !t.buy).length,
+          received: run.length - own.length,
+          eth: told.reduce((sum, t) => sum + t.eth, 0),
         });
       }
       run = [];
@@ -276,7 +285,7 @@ export function forYou(all: FeedItem[]): FeedItem[] {
   if (trades.length <= CROWDED) return items;
   const sizes = trades.map((t) => t.eth).sort((a, b) => a - b);
   const usual = sizes[Math.floor(sizes.length / 2)] ?? 0;
-  return items.filter((i) => i.kind !== "trade" || i.followed || i.mine || i.largest || (i.buy && i.eth >= usual));
+  return items.filter((i) => i.kind !== "trade" || i.followed || i.mine || i.largest || (ownBuy(i) && i.eth >= usual));
 }
 
 /** What tells one showing of an item from the next: a burst counts as new again each time a trade joins it. */
@@ -297,10 +306,10 @@ export function isQuiet(items: FeedItem[], now: number, quietS = 60 * 60): boole
   return !items.some((i) => i.kind !== "copied" && now - i.time < quietS);
 }
 
-/** The last day in three numbers. */
+/** The last day in three numbers. A wallet that only received coins didn't trade. */
 export function digest(trades: FeedTrade[], now: number): { trades: number; eth: number; wallets: number } {
   const day = trades.filter((t) => t.time >= now - DAY_S);
-  return { trades: day.length, eth: day.reduce((sum, t) => sum + t.eth, 0), wallets: new Set(day.map((t) => lower(t.wallet))).size };
+  return { trades: day.length, eth: day.reduce((sum, t) => sum + t.eth, 0), wallets: new Set(day.filter((t) => !t.received).map((t) => lower(t.wallet))).size };
 }
 
 export type Suggestion = { wallet: string; points?: number; eth?: number };
@@ -314,7 +323,7 @@ export function suggestTraders(season: readonly { wallet: string; points: number
   const leaders = season.filter((s) => !skip.has(lower(s.wallet))).map((s) => ({ wallet: lower(s.wallet), points: s.points }));
   if (leaders.length > 0) return leaders.slice(0, max);
   const volume = new Map<string, number>();
-  for (const t of trades) volume.set(lower(t.wallet), (volume.get(lower(t.wallet)) ?? 0) + t.eth);
+  for (const t of trades) if (!t.received) volume.set(lower(t.wallet), (volume.get(lower(t.wallet)) ?? 0) + t.eth);
   return [...volume.entries()]
     .filter(([wallet]) => !skip.has(wallet))
     .sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1))
@@ -327,7 +336,7 @@ export function topTraders(trades: FeedTrade[], since: number, max = 5): { walle
   const by = new Map<string, { wallet: string; eth: number; trades: number }>();
   const seen = new Set<string>();
   for (const t of trades) {
-    if (t.time < since || seen.has(t.key)) continue;
+    if (t.time < since || t.received || seen.has(t.key)) continue;
     seen.add(t.key);
     const wallet = lower(t.wallet);
     const row = by.get(wallet) ?? { wallet, eth: 0, trades: 0 };

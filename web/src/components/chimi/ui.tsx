@@ -2,6 +2,10 @@ import { Link } from "@tanstack/react-router";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { IconCheck, IconClose, IconCopy } from "@/components/chimi/icons";
 
+/** What a trade is called. Coins someone else paid for were only received (sale-rules.ts), so they get no buy's color. */
+export const deed = (t: { buy?: boolean; received?: true }) => (t.received ? "received" : t.buy ? "bought" : "sold");
+export const deedTone = (t: { buy?: boolean; received?: true }) => (t.received ? "text-muted" : t.buy ? "text-ok" : "text-down");
+
 /** A percent move, green up and red down. Shows a dash when there is nothing to measure. */
 export function Change({ value, className = "" }: { value: number | undefined; className?: string }) {
   if (value === undefined || !Number.isFinite(value)) return <span className={`text-faint ${className}`}>—</span>;

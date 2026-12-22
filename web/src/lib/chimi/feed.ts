@@ -191,7 +191,7 @@ const UNKNOWN_BEFORE = 1_000_000_000;
 export const knownTime = (time: number) => time >= UNKNOWN_BEFORE;
 
 /** One thing in the strip along the top of every page: a trade or a launch. */
-export type TickItem = { key: string; kind: "trade" | "launch"; time: number; wallet: string; token: string; buy?: boolean; eth?: number };
+export type TickItem = { key: string; kind: "trade" | "launch"; time: number; wallet: string; token: string; buy?: boolean; received?: true; eth?: number };
 
 /**
  * The strip along the top of every page: the last day's trades and launches, newest first. It reads the same pools
@@ -210,7 +210,7 @@ export function useTicker(nowMs: number | null, max = 14) {
     for (const coin of live) {
       const token = coin.token.toLowerCase();
       for (const s of byPool[coin.pool.toLowerCase()] ?? []) {
-        out.push({ key: `${s.tx}:${s.index ?? 0}`, kind: "trade", time: s.time, wallet: s.recipient.toLowerCase(), token, buy: s.buy, eth: Number(s.ethAmount) / 1e18 });
+        out.push({ key: `${s.tx}:${s.index ?? 0}`, kind: "trade", time: s.time, wallet: s.recipient.toLowerCase(), token, buy: s.buy, received: s.received, eth: Number(s.ethAmount) / 1e18 });
       }
       const at = times?.get(token);
       if (at !== undefined) out.push({ key: `launch:${token}`, kind: "launch", time: at, wallet: coin.creator.toLowerCase(), token });
@@ -291,7 +291,7 @@ export function useHomeFeed(nowMs: number | null) {
       for (const swap of swaps) {
         const key = `${swap.tx}:${swap.index ?? 0}`;
         seen.add(key);
-        trades.push({ key, time: swap.time, wallet: swap.recipient.toLowerCase(), token, buy: swap.buy, tokens: Number(swap.tokenAmount) / 1e18, eth: Number(swap.ethAmount) / 1e18, tx: swap.tx });
+        trades.push({ key, time: swap.time, wallet: swap.recipient.toLowerCase(), token, buy: swap.buy, tokens: Number(swap.tokenAmount) / 1e18, eth: Number(swap.ethAmount) / 1e18, tx: swap.tx, received: swap.received });
         if (ethUsd && swap.sqrtPriceX96 > 0n) {
           const before = capBefore(swap, coin);
           points.push({ time: swap.time, before: before === undefined ? undefined : before * ethUsd, after: capAfter(swap, coin) * ethUsd });
@@ -303,7 +303,7 @@ export function useHomeFeed(nowMs: number | null) {
       const key = `${t.tx}:${t.i}`;
       if (seen.has(key) || !byToken.has(t.token)) continue;
       seen.add(key);
-      trades.push({ key, time: t.t, wallet: t.wallet, token: t.token, buy: t.buy, tokens: t.tokens, eth: t.eth, tx: t.tx });
+      trades.push({ key, time: t.t, wallet: t.wallet, token: t.token, buy: t.buy, tokens: t.tokens, eth: t.eth, tx: t.tx, received: t.received });
     }
 
     // Every coin is a launch. One too old for its time to be read keeps its place in the order instead.

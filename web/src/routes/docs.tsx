@@ -7,7 +7,7 @@ import { giwaChain, launchDex, type Deployment } from "@/lib/chimi/chain";
 import { bpsLabel, hasFeeChoice, hasHolderRewards, splitFor, type FeeSplit } from "@/lib/chimi/fee-split";
 import { DOJANG_URL } from "@/lib/chimi/identity";
 import { feeLabel, shortAddr } from "@/lib/chimi/market";
-import { DAILY_POOL, LEAD_SHARE, LEAGUES } from "@/lib/chimi/points-rules";
+import { DAILY_POOL, LEAD_SHARE, LEAGUES, MIN_TRADE_ETH } from "@/lib/chimi/points-rules";
 import { MAX_MEMBERS, REQUEST_DAYS } from "@/lib/chimi/house-rules";
 import { MAX_LENGTH } from "@/lib/chimi/comment-rules";
 import { IconExternal } from "@/components/chimi/icons";
@@ -188,13 +188,18 @@ function Docs() {
                   call first, and a minimum received that your slippage setting protects.
                 </>,
                 <>
-                  <b>Sales pay ETH</b> in one transaction: the pool's wrapped ETH is unwrapped on the way out. The first sale of a coin also asks to approve it.
+                  <b>Sales pay ETH</b> in one transaction: the pool's wrapped ETH is unwrapped on the way out. A sale asks for an
+                  approval first, for just the amount you sell, and the minimum you receive is fixed before that approval is sent.
                 </>,
                 <>
                   <b>Quick buy</b> spends one amount, chosen once above the board or the feed, with a single confirmation in your wallet. It sets the minimum
                   received 2% under the pool's answer, so a big price move makes it fail rather than overpay.
                 </>,
                 <>A trade that would move a small pool a lot says so before you send it.</>,
+                <>
+                  If the network can't confirm a transaction within about a minute and a half, the page says "Sent, not confirmed yet" with a link to the
+                  explorer. Check it there before you send it again.
+                </>,
               ]}
             />
           </Section>
@@ -264,7 +269,7 @@ function Docs() {
           <Section id="burns" title="Burns">
             {choice ? (
               <>
-                <P>Part of every coin's fees buys coins back and sends them to the burn address, where nobody can ever move them. Both burns run once a day at 00:10 in Seoul.</P>
+                <P>Part of every coin's fees buys coins back and sends them to the burn address, where nobody can ever move them. The fees come in once a day at 00:10 in Seoul, and both burns spend them a little at a time, once an hour.</P>
                 <List
                   items={[
                     <>
@@ -273,11 +278,15 @@ function Docs() {
                     </>,
                     <>
                       <b>Coin burn.</b> A coin whose creator left the box ticked has its own burner contract. {now ? bpsLabel(now.ownBurnBps) : "10%"} of its ETH
-                      fees collects there, and once a day it buys the coin in its own pool and burns all of it. The coin's page shows how much it has burned.
+                      fees collects there, and it buys the coin in its own pool and burns every coin it gets. The coin's page shows how much it has burned.
                     </>,
-                    <>Each buy spends at most 0.25 ETH a day and never takes less than 98% of the price checked just before it.</>,
                     <>
-                      The burn contracts' owner can only change the wallet that runs the daily job. That wallet can buy and burn, and nothing else: the ETH can't
+                      Each coin's burn spends at most 0.25 ETH a day, and never more than a 200th of the ETH side of its pool at once, so it moves the price about
+                      1%. It waits for a later hour when the price is more than 2% above its average of the last two and a half hours, and never takes less than
+                      98% of the price checked just before it. What it doesn't spend stays in the burner for the next hour.
+                    </>,
+                    <>
+                      The burn contracts' owner can only change the wallet that runs the job. That wallet can buy and burn, and nothing else: the ETH can't
                       go anywhere but into a buy that burns.
                     </>,
                   ]}
@@ -298,7 +307,7 @@ function Docs() {
                   items={[
                     <>
                       <b>Half buys CHIMI and burns it.</b> The buy goes through CHIMI's own pool and every coin it gets is sent to the burn address, at most 0.25
-                      ETH a day and never below 98% of the price checked just before.
+                      ETH a day, a little at a time, and never below 98% of the price checked just before.
                     </>,
                     <>
                       <b>Half is paid to CHIMI holders, in ETH.</b> Every wallet that held 10,000 CHIMI or more on average over a day gets a share of that day's
@@ -308,7 +317,7 @@ function Docs() {
                       It is an average over the whole day, so buying just before the payout and selling just after earns next to nothing. Pools, contracts, the
                       burn address and Chimi's own wallets are left out.
                     </>,
-                    <>The contract's owner can only change the wallet that runs the daily job. That wallet can burn and pay holders, and nothing else.</>,
+                    <>The contract's owner can only change the wallet that runs the job. That wallet can burn and pay holders, and nothing else.</>,
                   ]}
                 />
                 <P>
@@ -411,7 +420,11 @@ function Docs() {
               items={[
                 <>
                   Every day in Seoul, {DAILY_POOL.toLocaleString("en-US")} points are shared by the wallets with a Dojang that traded Chimi coins that day, by
-                  how much ETH they bought and sold.
+                  how much ETH they bought and sold. Trades under {MIN_TRADE_ETH} ETH don't count.
+                </>,
+                <>
+                  A buy counts for the wallet that sent it. If someone else buys coins and has them paid to your wallet, they show as received on your page: they
+                  earn no points, and nobody sees them as your trade. Some smart wallets send through a relayer, so their buys read as received too.
                 </>,
                 <>Creators also earn on what others trade in the coins they launched. Their own trades in their own coins don't count.</>,
                 <>
@@ -441,6 +454,7 @@ function Docs() {
                 <>
                   The head chooses how new members come in: anyone can join, or the head approves each one. In a house that approves, joining sends a request
                   the head accepts or turns down; a wallet has one request out at a time, and it lapses after {REQUEST_DAYS} days.
+                  If the head turns it down, the house's page tells the wallet that asked. It isn't put in the inbox, because inboxes are public.
                 </>,
                 <>A house's seal is a stamped character in the house's ink, or a picture the head uploads.</>,
                 <>A day's points go to the house a wallet is in when that day ends in Seoul.</>,
@@ -461,6 +475,7 @@ function Docs() {
                   Posts are comments on a coin. Write one on the coin's page or in the box at the top of the Clubhouse feed: up to {MAX_LENGTH} characters, text
                   only, no links, one every 15 seconds per coin, signed with your wallet and no gas.
                 </>,
+                <>Delete a post and it is gone everywhere: the coin's page, the feed, and the inbox of whoever was told about it.</>,
                 <>Following, liking and posting need a Dojang, so a follower count or a like is a count of people.</>,
               ]}
             />
@@ -498,6 +513,11 @@ function Docs() {
               Anyone can add liquidity to a coin's pool on the Pools page, across the whole price range or a band of it, and earn a share of the pool's fee
               while the price is inside the band. That is separate from the launch liquidity, which stays locked. Liquidity you add, you can remove or collect
               from at any time.
+            </P>
+            <P>
+              ETH goes in with the deposit itself, so only the coin needs an approval, and only for the amount you add. If the price moves past the slippage you
+              picked (2% unless you change it) before the deposit lands, a full-range or wide deposit doesn't go through and nothing is added. A narrow band, or
+              one entirely above or below the price, can still go in, but only as one of the two tokens.
             </P>
             <P>
               <Link to="/pools" className="docs-link">

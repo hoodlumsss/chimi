@@ -105,3 +105,9 @@ test("ties fall back to points, then the day's trading, then the address, so the
     false,
   );
 });
+
+test("received coins make nobody a trader, and new books list no wallets without points", () => {
+  const points = summarize(book({ days: [{ day: "2026-11-02", points: { [A]: 100_000 }, volume: 1 }] }));
+  const rows = traderRows(points, undefined, [{ wallet: B, eth: 3, time: NOW - 10, received: true }, { wallet: A, eth: 1, time: NOW - 10 }], NOW - DAY);
+  assert.deepEqual(rows.map((r) => [r.wallet, r.todayEth, r.trades]), [[A, 1, 1]]);
+});

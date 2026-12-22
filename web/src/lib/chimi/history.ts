@@ -50,10 +50,14 @@ export function useSwapHistory(coin: (Pick<Coin, "pool" | "tokenIs0" | "preview"
   return useMemo(() => {
     const older = old && old.pool === pool ? old.swaps : undefined;
     if (!older && !recent) return undefined;
-    // The explorer's times are exact and the node's are worked out from block numbers, so the explorer's copy wins.
+    // The explorer's times are exact and the node's are worked out from block numbers, so the explorer's copy wins. It
+    // can't say who sent a buy, though, so what the recent copy knows about that stays.
     const byKey = new Map<string, PoolSwap>();
     for (const s of recent ?? []) byKey.set(`${s.tx}:${s.index ?? 0}`, s);
-    for (const s of older ?? []) byKey.set(`${s.tx}:${s.index ?? 0}`, s);
+    for (const s of older ?? []) {
+      const key = `${s.tx}:${s.index ?? 0}`;
+      byKey.set(key, byKey.get(key)?.received ? { ...s, received: true } : s);
+    }
     return [...byKey.values()].sort(inOrder);
   }, [old, recent, pool]);
 }

@@ -31,7 +31,12 @@ Fee split of every new coin's ETH fees:
 | Burns itself (ticked) | 70% | 10% | 5% | 15% |
 | Doesn't (unticked) | 80% | | 5% | 15% |
 
-There is no flywheel on mainnet: CHIMI holder payouts ended with the fee choice. The daily keeper (`/api/keeper/flywheel`) runs the burns from the burner alone.
+There is no flywheel on mainnet: CHIMI holder payouts ended with the fee choice. The keeper (`/api/keeper/flywheel`) runs the burns from the burner alone. It runs every hour, which takes a paid Vercel plan. The fees are swept once a day, on the first run after midnight KST, and the burns spend them a little each hour.
+
+Every burn is held to the same terms (`web/src/lib/chimi/flywheel-rules.ts`), and what it doesn't spend stays in the burner for the next run:
+- it waits when the pool's price is more than 2% above its average over the last 9,000 blocks (about two and a half hours);
+- one run spends at most a 200th of the pool's ETH side, which moves the price about 1%;
+- one KST day spends at most 0.25 ETH on one coin. The count is in Redis, so without Redis the keeper burns nothing.
 
 **Why the order matters.** The burner needs the pad's address, and the pad's new code needs the burner's. So the pad starts on its first implementation and is upgraded in step 3. CHIMI and its pool must exist before the burner. Getting the burner's CHIMI wrong means a new burner and another pad upgrade.
 
@@ -109,15 +114,16 @@ The same order is covered by `forge test --match-contract ChimiMainnetTest`.
    - `KEEPER_PRIVATE_KEY` → the mainnet keeper;
    - `GIWA_RPC` and `VITE_GIWA_RPC` → the production RPC;
    - `CHIMI_SEASON_START` → the first points day;
-   - keep `CRON_SECRET`, `CHIMI_ADMIN_TOKEN`, `TWITTERAPI_IO_KEY` and `BLOB_READ_WRITE_TOKEN`.
+   - `CHIMI_ADMIN_TOKEN` → a new one, long and random (`openssl rand -hex 32`). Whoever has it can take down comments and posts and export the waitlist, so it must not be the testnet's;
+   - keep `CRON_SECRET`, `TWITTERAPI_IO_KEY` and `BLOB_READ_WRITE_TOKEN`. Coin pictures are shown only from the Blob store this last token belongs to, so with another store the pictures already uploaded stop showing.
 7. **Check** the site:
    - the board loads;
    - a launch with and without the burn box;
    - a buy and a sell;
-   - `/api/keeper/flywheel?dry=1` (with the cron secret) plans the burns;
+   - `/api/keeper/flywheel?dry=1` (with the cron secret) plans the burns, or says why one waits;
    - a tip;
    - CHIMI carries the **Official** tag on the board (it is `burner.chimi` in `deployments.json`);
-   - once the keeper has burned, CHIMI's **Burned** column on the board is above 0%. The keeper burns on its daily run, or when called with the cron secret after some trading. The column reads the burn address with Multicall3, so a column stuck on "—" means Multicall3 is missing (step 1);
+   - once the keeper has burned, CHIMI's **Burned** column on the board is above 0%. The keeper sweeps the fees on its 00:10 KST run and burns some of them every hour, or when called with the cron secret (which sweeps only if the day's sweep hasn't run). Right after a big buy it waits for the price to settle, so try again later. The column reads the burn address with Multicall3, so a column stuck on "—" means Multicall3 is missing (step 1);
    - from a wallet with a Dojang, found a house with a **picture seal**. The upload going through shows `BLOB_READ_WRITE_TOKEN` works on this deployment;
    - **Connect, Disconnect, Connect again**: the wallet asks which account to share, and with two wallets installed Chimi first asks which wallet;
    - the **Bridge** page: bridge a small amount from Ethereum, and see it under Your bridges as Arrived, with the ETH in the wallet on GIWA;
@@ -128,16 +134,31 @@ To keep the testnet running alongside, deploy a second Vercel project (e.g. test
 - the testnet keeper (`KEEPER_PRIVATE_KEY`);
 - the Sepolia RPCs (`GIWA_RPC` / `VITE_GIWA_RPC`);
 - `CHIMI_SEASON_START`;
-- `BLOB_READ_WRITE_TOKEN`, `CRON_SECRET`, `CHIMI_ADMIN_TOKEN` and `TWITTERAPI_IO_KEY`.
+- `BLOB_READ_WRITE_TOKEN`, `CRON_SECRET`, `CHIMI_ADMIN_TOKEN` and `TWITTERAPI_IO_KEY`. The testnet keeps today's `CHIMI_ADMIN_TOKEN` if it is long and random; if not, give it a new one too, never the mainnet one.
+
+On that branch, also set `SITE` in `web/src/lib/chimi/signed-on-rules.ts` to the testnet's address: every message a wallet signs names it.
 
 Without the Blob token there, coin pictures and house picture seals can't be uploaded on the testnet.
 
 If testnet users should get something on mainnet, snapshot first: CHIMI holders, points, Houses. That data lives in the old Redis and on GIWA Sepolia.
 
-The mainnet waitlist (`/mainnet`) promised its wallets the OG seal and a first-week points boost, and its emails a note when mainnet opens. Before step 6 switches Redis, export it from the testnet site:
+The mainnet waitlist (`/mainnet`) promised its wallets the OG seal and a first-week points boost, and its emails a note when mainnet opens. Before step 6 switches Redis, export it from the testnet site, with the testnet's token:
 
 ```bash
 curl -H "Authorization: Bearer $CHIMI_ADMIN_TOKEN" "https://www.chimi.club/api/waitlist?export=csv" -o chimi-mainnet-waitlist.csv
 ```
 
-It lists each email or wallet, which it is (`kind`), its place and join time, in order. Give the perks to the wallets and write to the emails. It lives in the old Redis as the sorted set `chimi:waitlist:v1`.
+It lists each email or wallet once, which it is (`kind`), its place and its join time, oldest first. Emails have no place, except the ones that joined while they still shared the wallets' line. Give the perks to the wallets and write to the emails.
+
+It lives in the old Redis as two sorted sets, and the export reads both: `chimi:waitlist:v1` (the line: every wallet, and those first emails) and `chimi:waitlist:email:v1` (emails since). If you ever copy the list by hand, copy both. The number on `/mainnet` is the length of the line only, so expect the export to hold more names than it says.
+
+The admin page, `/mainnet/admin`, shows the same list and downloads the same file. It asks for `CHIMI_ADMIN_TOKEN` and forgets it when the tab closes.
+
+**Taking someone off.** `/mainnet` tells people to message @chimi_giwa on X. Joining proves nothing about who owns an email or a wallet, so first make sure the ask comes from its owner. Then press **Remove** on the admin page, or:
+
+```bash
+curl -X POST -H "Authorization: Bearer $CHIMI_ADMIN_TOKEN" -H "content-type: application/json" \
+  -d '{"admin":"remove","contact":"someone@example.com"}' https://www.chimi.club/api/waitlist
+```
+
+Never delete a name from `chimi:waitlist:v1` by hand: everyone behind it would move up. Removing leaves a stand-in with the same join time, `!removed:` and a random id. It keeps the places as they were and never shows in the export, though it still counts in the number on `/mainnet`. A file downloaded earlier still has the name, so take it out there too, or export again.

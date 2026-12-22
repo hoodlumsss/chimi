@@ -6,6 +6,7 @@ import {
   formatEther,
   getAddress,
   numberToHex,
+  parseAbi,
   parseEther,
   parseEventLogs,
   type Address,
@@ -30,13 +31,15 @@ import {
 } from "@/lib/chimi/chain";
 import { publicClient } from "@/lib/chimi/client";
 import { bridgeAbi, l1Chain, l1Client } from "@/lib/chimi/bridge";
-import { CHIMI_TAG, DEPOSIT_L2_GAS, sameOwnerOnGiwa } from "@/lib/chimi/bridge-rules";
+import { CHIMI_TAG, DEPOSIT_L2_GAS, checkOwnerOnGiwa } from "@/lib/chimi/bridge-rules";
+import { forgetPass } from "@/lib/chimi/comments";
 import type { LockedPosition } from "@/lib/chimi/fees";
 import { ethText } from "@/lib/chimi/format";
 import { NETWORK } from "@/lib/chimi/network";
 import { loadCoins, short, type Coin } from "@/lib/chimi/market";
 import { previewCoins } from "@/lib/chimi/mocks";
-import { activeProvider, chooseAccounts, findWallets, forgetSite, lastWallet, setActiveWallet, type FoundWallet } from "@/lib/chimi/wallets";
+import { approveExactly, landed } from "@/lib/chimi/tx";
+import { activeProvider, chooseAccounts, findWallets, forgetSite, lastWallet, moveToChain, setActiveWallet, type FoundWallet } from "@/lib/chimi/wallets";
 import { WalletPicker } from "@/components/chimi/wallet-picker";
 
 type ChimiContext = {
@@ -71,13 +74,17 @@ type ChimiContext = {
     lock?: { cliff: number; vesting: number },
     holderRewards?: boolean,
   ) => Promise<Address>;
-  /** A sale pays out in ETH: the swap and the unwrap are one transaction, after an approval. */
-  trade: (coin: Coin, side: "buy" | "sell", amount: string, minOut?: bigint) => Promise<string>;
+  /**
+   * A sale pays out in ETH: the swap and the unwrap are one transaction, after an approval. `minOut` is set by the page
+   * at the press (lib/chimi/quote.ts), so before that approval: once it is sent anyone can see the sale coming, and a
+   * price read after it could already have been moved against it.
+   */
+  trade: (coin: Coin, side: "buy" | "sell", amount: string, minOut: bigint) => Promise<`0x${string}`>;
   /**
    * Buys with a set amount of ETH in one confirmation, for the buttons on feed cards. The minimum comes from a dry
    * run of this exact swap, so it already allows for the price the buy itself moves, less `slippageBps` (2%).
    */
-  quickBuy: (coin: Coin, eth: string, slippageBps?: number) => Promise<string>;
+  quickBuy: (coin: Coin, eth: string, slippageBps?: number) => Promise<`0x${string}`>;
   /** Turns wrapped ETH back into ETH: the whole balance, or just `amount`. */
   unwrap: (amount?: bigint) => Promise<string>;
   /**
@@ -99,7 +106,7 @@ type ChimiContext = {
   signMessage: (message: string) => Promise<`0x${string}`>;
   /**
    * Tips the creator of `token` `wei` of ETH with a message (90% to them, 10% to the platform). `onSigned` hears the
-   * transaction as soon as the wallet sends it; the promise settles once it's confirmed.
+   * transaction as soon as the wallet sends it; the promise settles once it's confirmed, with the hash it landed under.
    */
   tip: (token: Address, wei: bigint, message: string, onSigned?: (hash: `0x${string}`) => void) => Promise<`0x${string}`>;
 };
@@ -114,24 +121,16 @@ function ethereum(): EIP1193Provider | undefined {
 /** Set when the user disconnects, so the next visit doesn't quietly pick the wallet back up. */
 const SIGNED_OUT = "chimi.wallet.off";
 
-async function moveToGiwa(client: WalletClient, eth: EIP1193Provider) {
-  try {
-    await client.switchChain({ id: giwaChain.id });
-  } catch {
-    await eth.request({
-      method: "wallet_addEthereumChain",
-      params: [
-        {
-          chainId: numberToHex(NETWORK.id),
-          chainName: NETWORK.name,
-          nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 },
-          rpcUrls: [NETWORK.rpc],
-          ...(NETWORK.explorer.url ? { blockExplorerUrls: [NETWORK.explorer.url] } : {}),
-        },
-      ],
-    });
-  }
-}
+const moveToGiwa = (eth: EIP1193Provider) =>
+  moveToChain(eth, {
+    chainId: numberToHex(NETWORK.id),
+    chainName: NETWORK.name,
+    nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 },
+    rpcUrls: [NETWORK.rpc],
+    ...(NETWORK.explorer.url ? { blockExplorerUrls: [NETWORK.explorer.url] } : {}),
+  });
+
+const transferAbi = parseAbi(["event Transfer(address indexed from, address indexed to, uint256 value)"]);
 
 export function ChimiProvider({ children }: { children: ReactNode }) {
   const [deployment, setDeployment] = useState<Deployment | null>(null);
@@ -289,7 +288,7 @@ export function ChimiProvider({ children }: { children: ReactNode }) {
     const who = getAddress(first);
     const next = createWalletClient({ chain: giwaChain, transport: custom(wallet.provider) });
     setActiveWallet(wallet);
-    await moveToGiwa(next, wallet.provider);
+    await moveToGiwa(wallet.provider);
     try {
       localStorage.removeItem(SIGNED_OUT);
     } catch {
@@ -304,6 +303,8 @@ export function ChimiProvider({ children }: { children: ReactNode }) {
 
   const disconnect = useCallback(() => {
     const eth = activeProvider();
+    // The signed pass that likes comments as this wallet doesn't stay behind in the browser.
+    if (accountRef.current) forgetPass(accountRef.current);
     unfollow.current?.();
     unfollow.current = undefined;
     walletRef.current = undefined;
@@ -324,7 +325,7 @@ export function ChimiProvider({ children }: { children: ReactNode }) {
     const client = walletRef.current;
     if (!eth || !client) return;
     const id = await client.getChainId().catch(() => undefined);
-    if (id !== giwaChain.id) await moveToGiwa(client, eth);
+    if (id !== giwaChain.id) await moveToGiwa(eth);
   }, []);
 
   /** The connected wallet, connecting first if needed. Transactions also make sure it is on GIWA. */
@@ -364,7 +365,7 @@ export function ChimiProvider({ children }: { children: ReactNode }) {
         : deployment.burner
         ? await client.writeContract({ ...base, functionName: "createTokenWithEth", args: [name.trim(), symbol.trim(), burnOwnCoin] })
         : await client.writeContract({ ...base, functionName: "createTokenMemeInstantQuoteWithEth", args: [name.trim(), symbol.trim()] });
-      const receipt = await publicClient.waitForTransactionReceipt({ hash });
+      const receipt = await landed(hash, "The launch failed on-chain, so no coin was made. Only gas was spent.");
       const created = parseEventLogs({
         abi: factoryAbi,
         logs: receipt.logs,
@@ -372,25 +373,15 @@ export function ChimiProvider({ children }: { children: ReactNode }) {
       });
       const token = created[0]?.args.token;
       if (!token) throw new Error("The launch confirmed, but the new token was not in the receipt.");
-      const id = ++loadGen.current;
-      const next = await loadCoins(deployment);
-      if (id === loadGen.current) {
-      if (next.length === 0) {
-        setCoins(previewCoins);
-        setPreview(true);
-      } else {
-        setCoins(next);
-        setPreview(false);
-        setNote("");
-      }
-      }
+      // The coin exists now, whatever happens to this read: the board catches up on its own.
+      void refresh().catch(() => undefined);
       return token;
     },
-    [deployment],
+    [deployment, refresh],
   );
 
   const trade = useCallback(
-    async (coin: Coin, side: "buy" | "sell", amount: string, minOut: bigint = 0n) => {
+    async (coin: Coin, side: "buy" | "sell", amount: string, minOut: bigint) => {
       if (coin.preview) throw new Error("Preview coin. Launch a real one to trade.");
       if (!deployment) throw new Error("Factory not loaded.");
       const { who, client } = await ready();
@@ -418,30 +409,13 @@ export function ChimiProvider({ children }: { children: ReactNode }) {
           ],
           value: qty,
         });
-        const bought = await publicClient.waitForTransactionReceipt({ hash });
         // A swap that lands but reverts spends only gas. The usual cause is a fill below the minimum received.
-        if (bought.status !== "success") throw new Error("The buy failed on-chain, so nothing was bought. If the price moved past your minimum, try a smaller amount or more slippage.");
-        await refresh();
-        return hash;
+        const bought = await landed(hash, "The buy failed on-chain, so nothing was bought. If the price moved past your minimum, try a smaller amount or more slippage.");
+        // Done. The board is read again on its own, so a node that won't answer now can't make this look like a failure.
+        void refresh().catch(() => undefined);
+        return bought.transactionHash;
       }
-      // The router may still be allowed to move enough from an earlier sale that didn't go through.
-      const allowed = await publicClient.readContract({
-        address: coin.token,
-        abi: erc20Abi,
-        functionName: "allowance",
-        args: [who, router],
-      });
-      if (allowed < qty) {
-        const approve = await client.writeContract({
-          account: who,
-          chain: giwaChain,
-          address: coin.token,
-          abi: erc20Abi,
-          functionName: "approve",
-          args: [router, qty],
-        });
-        await publicClient.waitForTransactionReceipt({ hash: approve });
-      }
+      await approveExactly({ client, who, token: coin.token, spender: router, amount: qty, then: "nothing was sold" });
       // One transaction: the pool pays its wrapped ETH to the router, which unwraps it and sends ETH on.
       // Either both happen or neither, and the sale lapses if it hasn't landed in 20 minutes.
       const deadline = BigInt(Math.floor(Date.now() / 1000) + 1200);
@@ -473,10 +447,9 @@ export function ChimiProvider({ children }: { children: ReactNode }) {
           ],
         ],
       });
-      const receipt = await publicClient.waitForTransactionReceipt({ hash });
-      if (receipt.status !== "success") throw new Error("The sale failed on-chain, so nothing was sold. If the price moved past your minimum, try a smaller amount or more slippage.");
-      await refresh();
-      return hash;
+      const sold = await landed(hash, "The sale failed on-chain, so nothing was sold. If the price moved past your minimum, try a smaller amount or more slippage.");
+      void refresh().catch(() => undefined);
+      return sold.transactionHash;
     },
     [deployment, refresh],
   );
@@ -534,8 +507,8 @@ export function ChimiProvider({ children }: { children: ReactNode }) {
         functionName: "withdraw",
         args: [wad],
       });
-      await publicClient.waitForTransactionReceipt({ hash });
-      return hash;
+      const done = await landed(hash, "The unwrap failed on-chain, so your wrapped ETH is still in your wallet.");
+      return done.transactionHash;
     },
     [deployment],
   );
@@ -545,22 +518,24 @@ export function ChimiProvider({ children }: { children: ReactNode }) {
       if (!deployment) throw new Error("Factory not loaded.");
       if (positions.length === 0) throw new Error("Nothing to claim.");
       const { who, client } = await ready();
-      const wrapped = () => publicClient.readContract({ address: deployment.weth, abi: wethAbi, functionName: "balanceOf", args: [who] });
-      const before = await wrapped();
       // Position ids repeat across DEXes, so each locker gets its own sweep.
       const byLocker = new Map<Address, bigint[]>();
       for (const p of positions) byLocker.set(p.locker, [...(byLocker.get(p.locker) ?? []), p.positionId]);
-      let hash: `0x${string}` | undefined;
+      let last: `0x${string}` | undefined;
+      let received = 0n;
       for (const [locker, ids] of byLocker) {
-        hash =
+        const hash =
           ids.length === 1
             ? await client.writeContract({ account: who, chain: giwaChain, address: locker, abi: lockerAbi, functionName: "collectFees", args: [ids[0]!] })
             : await client.writeContract({ account: who, chain: giwaChain, address: locker, abi: lockerAbi, functionName: "collectFeesBatch", args: [ids] });
-        const receipt = await publicClient.waitForTransactionReceipt({ hash });
-        if (receipt.status !== "success") throw new Error("The claim didn’t go through.");
+        const receipt = await landed(hash, "The claim didn’t go through.");
+        last = receipt.transactionHash;
+        // What came in is in the receipt itself, so nothing has to be read after the claim has gone through.
+        for (const { address, args } of parseEventLogs({ abi: transferAbi, logs: receipt.logs })) {
+          if (address.toLowerCase() === deployment.weth.toLowerCase() && args.to === who) received += args.value;
+        }
       }
-      const after = await wrapped();
-      return { hash: hash!, received: after > before ? after - before : 0n };
+      return { hash: last!, received };
     },
     [deployment],
   );
@@ -572,10 +547,8 @@ export function ChimiProvider({ children }: { children: ReactNode }) {
       const { who, client } = await ready();
       const hash = await client.writeContract({ account: who, chain: giwaChain, address: tips, abi: tipsAbi, functionName: "tip", args: [token, message], value: wei });
       onSigned?.(hash);
-      // GIWA makes a block a second; asking that often makes the tip feel instant.
-      const receipt = await publicClient.waitForTransactionReceipt({ hash, pollingInterval: 1_000 });
-      if (receipt.status !== "success") throw new Error("The tip didn’t go through.");
-      return hash;
+      const receipt = await landed(hash, "The tip failed on-chain, so no ETH left your wallet but gas.");
+      return receipt.transactionHash;
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [deployment],
@@ -587,10 +560,9 @@ export function ChimiProvider({ children }: { children: ReactNode }) {
       if (!lockAddress) throw new Error("There's no creator lock on this deployment.");
       const { who, client } = await ready();
       const hash = await client.writeContract({ account: who, chain: giwaChain, address: lockAddress, abi: creatorLockAbi, functionName: "claim", args: [id] });
-      const receipt = await publicClient.waitForTransactionReceipt({ hash });
-      if (receipt.status !== "success") throw new Error("The claim failed on-chain, so nothing moved.");
+      const receipt = await landed(hash, "The claim failed on-chain, so nothing moved.");
       const claimed = parseEventLogs({ abi: creatorLockAbi, logs: receipt.logs, eventName: "Claimed" });
-      return { hash, amount: claimed[0]?.args.amount ?? 0n };
+      return { hash: receipt.transactionHash, amount: claimed[0]?.args.amount ?? 0n };
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [deployment],
@@ -599,10 +571,9 @@ export function ChimiProvider({ children }: { children: ReactNode }) {
   const claimRewards = useCallback(async (token: Address) => {
     const { who, client } = await ready();
     const hash = await client.writeContract({ account: who, chain: giwaChain, address: token, abi: chimiCoinAbi, functionName: "claimRewards", args: [who] });
-    const receipt = await publicClient.waitForTransactionReceipt({ hash });
-    if (receipt.status !== "success") throw new Error("The claim failed on-chain, so nothing moved.");
+    const receipt = await landed(hash, "The claim failed on-chain, so nothing moved.");
     const paid = parseEventLogs({ abi: chimiCoinAbi, logs: receipt.logs, eventName: "RewardsClaimed" });
-    return { hash, amount: paid[0]?.args.amount ?? 0n };
+    return { hash: receipt.transactionHash, amount: paid[0]?.args.amount ?? 0n };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -611,29 +582,19 @@ export function ChimiProvider({ children }: { children: ReactNode }) {
     if (!l1 || !l1Chain || !l1Client) throw new Error("Bridging isn't set up on this network.");
     if (wei <= 0n) throw new Error("Enter an amount above 0.");
     const { who } = await ready(false);
-    if (!sameOwnerOnGiwa(await l1Client.getCode({ address: who }).catch(() => undefined))) {
-      throw new Error(`This wallet is a smart contract on ${l1.name}, so the same address on GIWA may not be yours. Bridge from a regular wallet.`);
-    }
+    const node = l1Client;
+    await checkOwnerOnGiwa(() => node.getCode({ address: who }), l1.name);
     const eth = ethereum();
     if (!eth) throw new Error("No wallet in this browser.");
     const client = createWalletClient({ chain: l1Chain, transport: custom(eth) });
     if ((await client.getChainId().catch(() => undefined)) !== l1.id) {
-      try {
-        await client.switchChain({ id: l1.id });
-      } catch {
-        await eth.request({
-          method: "wallet_addEthereumChain",
-          params: [
-            {
-              chainId: numberToHex(l1.id),
-              chainName: l1.name,
-              nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 },
-              rpcUrls: [l1.rpc],
-              blockExplorerUrls: [l1.explorer.url],
-            },
-          ],
-        });
-      }
+      await moveToChain(eth, {
+        chainId: numberToHex(l1.id),
+        chainName: l1.name,
+        nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 },
+        rpcUrls: [l1.rpc],
+        blockExplorerUrls: [l1.explorer.url],
+      });
     }
     // To the sender's own address on GIWA. bridgeETHTo, not depositETH: the latter refuses EIP-7702 accounts.
     return client.writeContract({

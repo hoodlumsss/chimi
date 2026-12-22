@@ -140,11 +140,37 @@ export function lastWallet(): FoundWallet | undefined {
   return list.find((w) => w.info.rdns === rdns);
 }
 
-/** A wallet's error code, where it gave one. */
-function codeOf(err: unknown): number | undefined {
-  const e = err as { code?: unknown; cause?: { code?: unknown } } | null;
-  const code = e?.code ?? e?.cause?.code;
-  return typeof code === "number" ? code : undefined;
+/** True when the person said no in the wallet (error 4001), however deep the wallet or viem wrapped it. */
+export function saidNo(err: unknown): boolean {
+  for (let e = err, depth = 0; e && typeof e === "object" && depth < 6; e = (e as { cause?: unknown }).cause, depth++) {
+    if ((e as { code?: unknown }).code === 4001) return true;
+  }
+  return false;
+}
+
+/** A network as `wallet_addEthereumChain` takes it. */
+export type ChainToAdd = {
+  chainId: `0x${string}`;
+  chainName: string;
+  nativeCurrency: { name: string; symbol: string; decimals: number };
+  rpcUrls: string[];
+  blockExplorerUrls?: string[];
+};
+
+/**
+ * Asks the wallet to move to a network, and offers to add it when the wallet can't. Wallets report a network they don't
+ * know with different codes, so every error but a plain No gets that offer; a No ends there, without a second box.
+ */
+export async function moveToChain(provider: EIP1193Provider, chain: ChainToAdd) {
+  const stayed = (err: unknown) => (saidNo(err) ? new Error("You cancelled the network switch in your wallet.") : err);
+  try {
+    await provider.request({ method: "wallet_switchEthereumChain", params: [{ chainId: chain.chainId }] });
+  } catch (err) {
+    if (saidNo(err)) throw stayed(err);
+    await provider.request({ method: "wallet_addEthereumChain", params: [chain] }).catch((again: unknown) => {
+      throw stayed(again);
+    });
+  }
 }
 
 /**
@@ -157,8 +183,8 @@ export async function chooseAccounts(provider: EIP1193Provider): Promise<string[
     const accounts = (await provider.request({ method: "eth_accounts" } as never)) as string[];
     if (accounts.length > 0) return accounts;
   } catch (err) {
-    // 4001: the user said no in the wallet. Anything else: the wallet doesn't do permissions; ask the usual way.
-    if (codeOf(err) === 4001) throw err;
+    // Anything but a No means the wallet doesn't do permissions; ask the usual way.
+    if (saidNo(err)) throw err;
   }
   return (await provider.request({ method: "eth_requestAccounts" } as never)) as string[];
 }

@@ -6,14 +6,29 @@
  * It starts at the factory's own block, so the record covers every trade ever made on Chimi, and it reads up to GIWA's
  * "safe" head, so a trade it counts can't be undone by a reorg. Wallet documents are written before the cursor moves,
  * and each wallet skips trades it has already counted, so a request that dies halfway does no harm.
+ *
+ * The cursor also keeps which recent buys were only received (sale-rules.ts), for the pages that read swaps themselves.
  */
 import { formatEther, type Address } from "viem";
 import deployment from "../../public/deployments.json";
 import { dexesOf, factoryAbi, giwaChain, poolAbi, type Deployment } from "@/lib/chimi/chain";
-import { LEDGER_VERSION, byChainOrder, emptyWallet, record, type LedgerCursor, type Trade, type WalletBook } from "@/lib/chimi/ledger-rules";
+import {
+  LEDGER_VERSION,
+  byChainOrder,
+  emptyWallet,
+  noteReceived,
+  record,
+  startReceived,
+  type LedgerCursor,
+  type ReceivedBuy,
+  type Trade,
+  type WalletBook,
+} from "@/lib/chimi/ledger-rules";
+import { creditOf, tradeKey, type ReceivedList } from "@/lib/chimi/sale-rules";
+import { blockTime, swapFacts } from "@/server/blocks";
 import { env } from "@/server/env";
 import { kvMGetJson, kvReady } from "@/server/kv";
-import { blockTimes, giwa, swapEvent } from "@/server/points";
+import { giwa, swapEvent } from "@/server/points";
 import { docStore, takeLock } from "@/server/store";
 
 const KEY = "chimi:ledger:v1";
@@ -55,11 +70,20 @@ async function freshCursor(): Promise<{ cursor: LedgerCursor | null; writable: b
   const fresh = age < (behind ? CATCH_UP_GAP_MS : FRESH_MS);
   if (store.writable && !fresh) {
     // One request reads the chain at a time; the others answer from what is already saved.
-    const release = await takeLock(`${KEY}:lock`, 30_000);
+    const release = await takeLock(`${KEY}:lock`, 30_000).catch((e: unknown) => {
+      console.error("[ledger]", "couldn't take the lock, so the trade record wasn't brought up to date:", e instanceof Error ? e.message : e);
+      return null;
+    });
     if (release) {
       try {
         const next = await advance(cursor);
-        cursor = (await store.save(next, rev)) ? next : ((await store.load()).doc ?? next);
+        const saved = await store.save(next, rev).catch((e: unknown) => {
+          // The wallets' own documents are kept, so answer with what was read. The next request reads the same blocks
+          // again, and each wallet skips what it has counted.
+          console.error("[ledger]", `COULDN'T SAVE how far the trade record got (block ${next.through}):`, e instanceof Error ? e.message : e);
+          return true;
+        });
+        cursor = saved ? next : ((await store.load()).doc ?? next);
       } catch (e) {
         console.error("[ledger]", e instanceof Error ? e.message : e);
       } finally {
@@ -76,12 +100,31 @@ export async function traderRecord(wallet: string): Promise<TraderRecord> {
   const { doc: book } = await walletStore(wallet).load();
   return {
     wallet: wallet.toLowerCase(),
-    book: book && book.version === LEDGER_VERSION ? book : null,
+    book: book && book.version === LEDGER_VERSION ? { ...book, recent: marked(book.recent, cursor) } : null,
     through: cursor?.through ?? 0,
     throughTs: cursor?.throughTs ?? 0,
     start: cursor?.start ?? 0,
     writable,
   };
+}
+
+/**
+ * A wallet's latest trades with every received buy marked. Those counted before the reader looked at who sent them have
+ * no mark of their own, but the cursor's list knows the ones of the last two days.
+ */
+function marked(trades: Trade[], cursor: LedgerCursor | null): Trade[] {
+  const keys = new Set(cursor?.received?.map((r) => r.key));
+  return trades.map((t) => (!t.received && keys.has(tradeKey(t.tx, t.i)) ? { ...t, received: true } : t));
+}
+
+/**
+ * The received buys of the last two days, for the browser: it reads the chain's swaps itself, and a Swap log doesn't
+ * say who sent it. The block range is empty until the reader has a list.
+ */
+export async function receivedBuys(): Promise<ReceivedList> {
+  const { cursor } = await freshCursor();
+  if (!cursor?.received) return { from: 1, through: 0, keys: [] };
+  return { from: cursor.receivedFrom ?? cursor.start, through: cursor.through, keys: cursor.received.map((r) => r.key) };
 }
 
 export type FeedTrade = Trade & { wallet: string };
@@ -94,14 +137,15 @@ export type Feed = {
   writable: boolean;
 };
 
-/** The latest trades made by any of these wallets, newest first: what a "following" feed shows. */
+/** The latest trades made by any of these wallets, newest first: what a "following" feed shows. Not what they received. */
 export async function tradeFeed(wallets: string[], limit = 60): Promise<Feed> {
   const { cursor, writable } = await freshCursor();
   const list = [...new Set(wallets.map((w) => w.toLowerCase()))];
   const trades: FeedTrade[] = [];
   for (const [i, book] of (await walletBooks(list)).entries()) {
     if (book?.version !== LEDGER_VERSION) continue;
-    for (const trade of book.recent.slice(-limit)) trades.push({ ...trade, wallet: list[i]! });
+    const own = marked(book.recent, cursor).filter((t) => !t.received);
+    for (const trade of own.slice(-limit)) trades.push({ ...trade, wallet: list[i]! });
   }
   trades.sort((a, b) => byChainOrder(b, a));
   return { trades: trades.slice(0, limit), through: cursor?.through ?? 0, throughTs: cursor?.throughTs ?? 0, writable };
@@ -150,8 +194,10 @@ async function advance(prev: LedgerCursor | null): Promise<LedgerCursor> {
   const headNum = Number(head.number);
 
   let cursor: LedgerCursor;
-  if (prev) cursor = structuredClone(prev);
-  else {
+  if (prev) {
+    cursor = structuredClone(prev);
+    startReceived(cursor);
+  } else {
     const start = Math.min(await factoryBlock(), headNum);
     cursor = {
       version: LEDGER_VERSION,
@@ -163,6 +209,8 @@ async function advance(prev: LedgerCursor | null): Promise<LedgerCursor> {
       tokens: 0,
       pools: {},
       updatedAt: 0,
+      received: [],
+      receivedFrom: start,
     };
   }
 
@@ -193,36 +241,40 @@ async function advance(prev: LedgerCursor | null): Promise<LedgerCursor> {
     cursor.tokens = length;
   }
 
-  // Swaps on every Chimi pool, a few spans at a time. The trader is whoever received the swap's output, unless a router
-  // took it to unwrap: then it is whoever sent the transaction.
+  // Swaps on every Chimi pool, a few spans at a time. Whose trade each one is follows sale-rules.ts creditOf.
   const pools = Object.keys(cursor.pools) as Address[];
-  const routers = new Set(dexesOf(deployment as Deployment).flatMap((d) => [d.swapRouter, d.positionManager]).map((a) => a.toLowerCase()));
   for (let spans = 0; cursor.through < headNum && spans < MAX_SPANS && Date.now() - started < TIME_BUDGET_MS; spans += PARALLEL) {
     const from = cursor.through + 1;
-    const to = Math.min(headNum, from + SPAN * PARALLEL - 1);
+    let to = Math.min(headNum, from + SPAN * PARALLEL - 1);
+    let received: ReceivedBuy[] = [];
     try {
-      if (pools.length > 0) await readStretch(client, cursor, pools, routers, from, to);
+      if (pools.length > 0) ({ to, received } = await readStretch(client, cursor, pools, from, to));
     } catch (e) {
       // Usually the RPC's rate limit. Keep everything read before this stretch; the next request carries on from here.
       console.error("[ledger]", `stopped at block ${from}:`, e instanceof Error ? e.message.split("\n")[0] : e);
       break;
     }
     cursor.through = to;
+    noteReceived(cursor, received);
   }
   if (cursor.through >= cursor.start) {
     // GIWA makes a block a second, which is close enough if the block itself can't be read just now.
     const guess = Number(head.timestamp) - (headNum - cursor.through);
-    cursor.throughTs = await client.getBlock({ blockNumber: BigInt(cursor.through) }).then(
-      (b) => Number(b.timestamp),
-      () => guess,
-    );
+    cursor.throughTs = (await blockTime(client, cursor.through)) ?? guess;
   }
   cursor.updatedAt = Date.now();
   return cursor;
 }
 
-/** Reads every swap between two blocks and adds each to its trader's document. */
-async function readStretch(client: ReturnType<typeof giwa>, cursor: LedgerCursor, pools: Address[], routers: Set<string>, from: number, to: number) {
+const routers = new Set(dexesOf(deployment as Deployment).flatMap((d) => [d.swapRouter, d.positionManager]).map((a) => a.toLowerCase()));
+/** A creator's first buy can be paid to the lock at launch. It stays under the lock's own address: nobody holds it yet. */
+const lock = (deployment as Deployment).creatorLock?.address.toLowerCase();
+
+/**
+ * Reads every swap between two blocks and adds each to its trader's document. Answers with the block it got to
+ * (blocks.ts) and the buys it found that someone else sent.
+ */
+async function readStretch(client: ReturnType<typeof giwa>, cursor: LedgerCursor, pools: Address[], from: number, to: number) {
   const ranges = Array.from({ length: Math.ceil((to - from + 1) / SPAN) }, (_, i) => [from + i * SPAN, Math.min(to, from + (i + 1) * SPAN - 1)]);
   const logs = (
     await Promise.all(
@@ -231,35 +283,38 @@ async function readStretch(client: ReturnType<typeof giwa>, cursor: LedgerCursor
       ),
     )
   ).flat();
-  if (logs.length === 0) return;
-  const viaRouter = [...new Set(logs.filter((l) => routers.has(l.args.recipient.toLowerCase())).map((l) => l.transactionHash))];
-  const senders = new Map(await Promise.all(viaRouter.map(async (hash) => [hash, (await client.getTransaction({ hash })).from.toLowerCase()] as const)));
-  const times = await blockTimes(client, logs);
-  const byWallet = new Map<string, Trade[]>();
-  for (const log of logs) {
+  const swaps = logs.flatMap((log) => {
     const pool = cursor.pools[log.address.toLowerCase()];
-    if (!pool) continue;
-    const recipient = log.args.recipient.toLowerCase();
-    const wallet = routers.has(recipient) ? senders.get(log.transactionHash) : recipient;
-    if (!wallet) continue;
-    const weth = pool.wethIs0 ? log.args.amount0 : log.args.amount1;
-    const coin = pool.wethIs0 ? log.args.amount1 : log.args.amount0;
-    if (coin === 0n) continue;
+    if (!pool) return [];
+    const { amount0, amount1 } = log.args;
+    const [weth, coin] = pool.wethIs0 ? [amount0, amount1] : [amount1, amount0];
+    // The pool paying the coin out is someone buying it.
+    return coin === 0n ? [] : [{ ...log, token: pool.token, recipient: log.args.recipient.toLowerCase(), weth, coin, buy: coin < 0n }];
+  });
+  const facts = await swapFacts(client, swaps, (s) => s.recipient !== lock && (s.buy || routers.has(s.recipient)), to);
+  const byWallet = new Map<string, Trade[]>();
+  const received: ReceivedBuy[] = [];
+  for (const { log, time, sender } of facts.swaps) {
+    const credit = log.recipient === lock ? { wallet: log.recipient } : creditOf(log, sender, routers);
+    if (!credit) continue;
+    const { wallet, ...label } = credit;
     const list = byWallet.get(wallet) ?? [];
     byWallet.set(wallet, list);
     list.push({
-      t: times.get(log.blockNumber)!,
+      t: time,
       b: Number(log.blockNumber),
       i: log.logIndex,
       tx: log.transactionHash,
-      token: pool.token,
-      // The pool paying the coin out is someone buying it.
-      buy: coin < 0n,
-      tokens: Number(formatEther(coin < 0n ? -coin : coin)),
-      eth: Number(formatEther(weth < 0n ? -weth : weth)),
+      token: log.token,
+      buy: log.buy,
+      tokens: Number(formatEther(log.buy ? -log.coin : log.coin)),
+      eth: Number(formatEther(log.weth < 0n ? -log.weth : log.weth)),
+      ...label,
     });
+    if (label.received) received.push({ key: tradeKey(log.transactionHash, log.logIndex), b: Number(log.blockNumber) });
   }
   await writeTrades(byWallet);
+  return { to: facts.to, received };
 }
 
 /** Adds each wallet's new trades to its document. A wallet that has already counted a trade leaves it out. */
@@ -276,7 +331,11 @@ async function writeTrades(byWallet: Map<string, Trade[]>) {
           const book = doc && doc.version === LEDGER_VERSION ? doc : emptyWallet(wallet);
           let changed = false;
           for (const trade of sorted) changed = record(book, trade) || changed;
-          if (!changed || (await store.save(book, rev))) return;
+          if (!changed) return;
+          const saved = await store.save(book, rev).catch((e: unknown) => {
+            throw new Error(`couldn't save trades for ${wallet}: ${e instanceof Error ? e.message : e}`);
+          });
+          if (saved) return;
         }
         throw new Error(`couldn't save trades for ${wallet}`);
       }),

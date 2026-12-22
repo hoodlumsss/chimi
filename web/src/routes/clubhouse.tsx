@@ -55,7 +55,9 @@ function Clubhouse() {
   useTabTitle(view === "leaderboard" ? "Leaderboard · Chimi" : "Clubhouse · Chimi");
 
   const money = (eth: number | undefined) => (eth === undefined ? "—" : feed.ethUsd ? compactUsd(eth * feed.ethUsd) : `${ethText(eth)} ETH`);
-  const tileWallets = useMemo(() => [...new Set(feed.trades.map((t) => t.wallet))].slice(0, 80), [feed.trades]);
+  // What wallets did themselves: the tiles name people, and coins someone else bought for a wallet say nothing about it.
+  const ownTrades = useMemo(() => feed.trades.filter((t) => !t.received), [feed.trades]);
+  const tileWallets = useMemo(() => [...new Set(ownTrades.map((t) => t.wallet))].slice(0, 80), [ownTrades]);
   const tileProfiles = useProfiles(tileWallets, feed.points?.file.profiles);
 
   const pick = (next: View) => void navigate({ to: "/clubhouse", search: next === "leaderboard" ? { view: "leaderboard" } : {}, replace: true });
@@ -82,7 +84,7 @@ function Clubhouse() {
       {view === "feed" ? (
         <>
           <div className="mt-5">
-            <Highlights items={feed.items} trades={feed.trades} byToken={feed.byToken} images={images} profiles={tileProfiles} now={feed.now} money={money} waiting={feed.waiting} />
+            <Highlights items={feed.items} trades={ownTrades} byToken={feed.byToken} images={images} profiles={tileProfiles} now={feed.now} money={money} waiting={feed.waiting} />
           </div>
           <div className="social-grid mt-5">
             <Feed feed={feed} images={images} />
@@ -165,7 +167,7 @@ function Feed({ feed, images }: { feed: HomeFeed; images: Record<string, string 
     useMemo(() => holdersIn(page), [page]),
     feed.trades.length,
   );
-  const bought = useMemo(() => new Set(feed.trades.filter((t) => t.buy).map((t) => heldKey(t.token, t.wallet))), [feed.trades]);
+  const bought = useMemo(() => new Set(feed.trades.filter((t) => t.buy && !t.received).map((t) => heldKey(t.token, t.wallet))), [feed.trades]);
   const ranks = useMemo(() => new Map((feed.points?.season ?? []).filter((s) => s.rank <= 10 && s.points > 0).map((s) => [s.wallet.toLowerCase(), s.rank])), [feed.points]);
   const ctx: RowContext = { byToken: feed.byToken, images, stats: feed.stats, profiles, ethUsd: feed.ethUsd, now: feed.now, me: feed.me, held, bought, ranks };
   const usd = (eth: number | undefined) => (eth === undefined ? "—" : feed.ethUsd ? compactUsd(eth * feed.ethUsd) : `${ethText(eth)} ETH`);
@@ -471,7 +473,7 @@ function LeaderRow({ row: r, rank, profile, you, following, order, cash }: { row
             {following ? <span className="chip h-5 px-1.5 text-[11px]">Following</span> : null}
           </span>
           <span className="num block truncate text-[13px] text-muted">
-            {r.trades > 0 ? `${r.trades} ${r.trades === 1 ? "trade" : "trades"} today` : r.rank ? `Rank #${r.rank} this season` : profile?.verified === false ? "No Dojang, so no points yet" : "No trades today"}
+            {r.trades > 0 ? `${r.trades} ${r.trades === 1 ? "trade" : "trades"} today` : r.rank ? `Rank #${r.rank} this season` : profile?.verified === false && !profile.unknown ? "No Dojang, so no points yet" : "No trades today"}
           </span>
         </span>
       </Link>

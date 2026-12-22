@@ -3,6 +3,9 @@ import { initWasm, Resvg } from "@resvg/resvg-wasm";
 import jpeg from "jpeg-js";
 import type { ReactNode } from "react";
 import { CARD_H, CARD_W, fitText, nameSize, ticker, type CoinCard } from "@/lib/chimi/share-rules";
+import { giwaChain } from "@/lib/chimi/chain";
+import { explorerPicture, pictureType, readUpTo } from "@/lib/chimi/picture-rules";
+import { isOwnPicture } from "@/server/own-picture";
 import resvgWasm from "@resvg/resvg-wasm/index_bg.wasm?inline";
 import fontBold from "./Pretendard-Bold.woff?inline";
 import fontSemi from "./Pretendard-SemiBold.woff?inline";
@@ -73,23 +76,21 @@ async function loadAsset(code: string, segment: string): Promise<string | []> {
   }
 }
 
-/** A coin's picture as a data URL, if it's a PNG, JPEG or GIF of a sensible size (judged by its bytes, not its headers). */
+const MAX_PICTURE_BYTES = 5_000_000;
+
+/**
+ * A coin's picture as a data URL, if it's a PNG, JPEG or GIF of a sensible size (judged by its bytes, not its headers).
+ * The server only fetches from Chimi's own store and the explorer, and isn't sent on from there to anywhere else.
+ */
 async function picture(url: string | undefined): Promise<string | undefined> {
-  if (!url) return undefined;
+  if (!url || !(isOwnPicture(url) || explorerPicture(url, giwaChain.blockExplorers.default.url))) return undefined;
   try {
-    const res = await fetch(url, { signal: AbortSignal.timeout(3000) });
+    const res = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(3000) });
     if (!res.ok) return undefined;
-    const buf = Buffer.from(await res.arrayBuffer());
-    if (buf.length < 16 || buf.length > 5_000_000) return undefined;
-    const type =
-      buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47
-        ? "image/png"
-        : buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff
-          ? "image/jpeg"
-          : buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46
-            ? "image/gif"
-            : undefined;
-    return type ? `data:${type};base64,${buf.toString("base64")}` : undefined;
+    const bytes = await readUpTo(res.body, MAX_PICTURE_BYTES);
+    const type = bytes && pictureType(bytes);
+    // resvg can't draw WebP.
+    return bytes && type && type !== "image/webp" ? `data:${type};base64,${Buffer.from(bytes).toString("base64")}` : undefined;
   } catch {
     return undefined;
   }

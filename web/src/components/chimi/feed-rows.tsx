@@ -13,7 +13,9 @@ import { short, type Coin } from "@/lib/chimi/market";
 import type { Profile } from "@/lib/chimi/points-rules";
 import { QUICK_CHOICES, setQuickAmount, useQuickAmount } from "@/lib/chimi/quick";
 import { shortWallet } from "@/lib/chimi/rewards";
+import { NotConfirmed } from "@/lib/chimi/tx";
 import { LikeButton } from "@/components/chimi/comments";
+import { toastSent } from "@/components/chimi/trade-done";
 import { FollowButton } from "@/components/chimi/follow";
 import { IconBolt, IconCheck, IconChevronDown, IconComment, IconExternal, IconPoints } from "@/components/chimi/icons";
 import { useChimi } from "@/components/chimi/provider";
@@ -22,7 +24,7 @@ import { toast } from "@/components/chimi/toast";
 import { TokenLogo } from "@/components/chimi/token-logo";
 import { LivePill } from "@/components/chimi/live-pill";
 import { useLiveTokens, useStream } from "@/lib/chimi/streams";
-import { Blockie, Change, Sparkline } from "@/components/chimi/ui";
+import { Blockie, Change, Sparkline, deed, deedTone } from "@/components/chimi/ui";
 import { XPostCard } from "@/components/chimi/x-post";
 
 /*
@@ -77,9 +79,14 @@ export function QuickBuy({ coin, compact = false }: { coin: Coin; compact?: bool
       setState("done");
       timer.current = setTimeout(() => setState("idle"), 2200);
     } catch (err) {
+      setState("idle");
+      if (err instanceof NotConfirmed) {
+        toastSent(err.hash);
+        void fetchSwaps(coin, true).catch(() => undefined);
+        return;
+      }
       const text = short(err);
       if (!/reject|denied|cancel/i.test(text)) toast({ kind: "bad", title: `Couldn’t buy ${coin.symbol}`, body: text });
-      setState("idle");
     }
   }
 
@@ -281,7 +288,7 @@ function TradeRow({ item, ctx, coin, fresh }: { item: TradeItem; ctx: RowContext
       acts={
         <>
           {stranger ? <FollowButton wallet={item.wallet} name={ctx.profiles[item.wallet]?.name} size="sm" quiet /> : null}
-          {item.buy && !item.mine ? (
+          {item.buy && !item.received && !item.mine ? (
             // The coin's page opens on the buy side with their size filled in; nothing is sent until Buy is pressed there.
             <Link to="/coin/$address" params={{ address: coin.token }} search={{ copy: item.wallet, eth: item.eth }} className="btn btn-sm btn-ghost num" title={`Open ${coin.symbol} with their ${ethText(item.eth)} ETH filled in`}>
               Copy
@@ -292,11 +299,14 @@ function TradeRow({ item, ctx, coin, fresh }: { item: TradeItem; ctx: RowContext
     >
       {/* On a phone the line is who traded what, and the ETH leads the line under it. With more room it is one sentence. */}
       <p className="feed-line">
-        <Who ctx={ctx} wallet={item.wallet} /> <span className={`font-medium ${item.buy ? "text-ok" : "text-down"}`}>{item.buy ? "bought" : "sold"}</span>{" "}
+        <Who ctx={ctx} wallet={item.wallet} />{" "}
+        <span className={`font-medium ${deedTone(item)}`} title={item.received ? "Another wallet sent this buy and had the coins paid here" : undefined}>
+          {deed(item)}
+        </span>{" "}
         <span className="num font-semibold text-fg">{compactCount(item.tokens)}</span> <CoinName coin={coin} />
         <span className="hidden sm:inline">
           {" "}
-          <span className="text-muted">for</span> {eth}
+          <span className="text-muted">{item.received ? "worth" : "for"}</span> {eth}
         </span>
       </p>
       <div className={`feed-meta ${quiet ? "feed-meta-phone" : ""}`}>
@@ -343,11 +353,17 @@ function BurstRow({ item, ctx, coin, fresh }: { item: BurstItem; ctx: RowContext
   const [open, setOpen] = useState(false);
   const n = item.wallets.length;
   const count = item.trades.length;
+  const made = item.buys + item.sells;
   const usd = ctx.ethUsd ? compactUsd(item.eth * ctx.ethUsd) : null;
-  const allBuys = item.sells === 0;
-  const allSells = item.buys === 0;
-  const verb = allBuys ? "bought" : allSells ? "sold" : "traded";
-  const tone = allBuys ? "text-ok" : allSells ? "text-down" : "text-fg";
+  const allBuys = item.buys > 0 && item.sells === 0;
+  const allSells = item.sells > 0 && item.buys === 0;
+  const verb = made === 0 ? "received" : allBuys ? "bought" : allSells ? "sold" : "traded";
+  const tone = made === 0 ? "text-muted" : allBuys ? "text-ok" : allSells ? "text-down" : "text-fg";
+  const split = [
+    item.buys > 0 && { text: `${item.buys} ${item.buys === 1 ? "buy" : "buys"}`, tone: "text-ok" },
+    item.sells > 0 && { text: `${item.sells} ${item.sells === 1 ? "sale" : "sales"}`, tone: "text-down" },
+    item.received > 0 && { text: `${item.received} received`, tone: "text-muted" },
+  ].filter((part) => !!part);
   return (
     <Row
       ctx={ctx}
@@ -376,8 +392,8 @@ function BurstRow({ item, ctx, coin, fresh }: { item: BurstItem; ctx: RowContext
                   <Blockie address={t.wallet} size={16} />
                   <span className="truncate">{nameOf(ctx, t.wallet)}</span>
                 </Link>
-                <span className={`shrink-0 font-medium ${t.buy ? "text-ok" : "text-down"}`}>{t.buy ? "Buy" : "Sell"}</span>
-                <span className="w-28 shrink-0 text-right whitespace-nowrap text-fg/85">{ethText(t.eth)} ETH</span>
+                <span className={`shrink-0 font-medium ${t.received ? "max-sm:text-[11px]" : ""} ${deedTone(t)}`}>{t.received ? "Received" : t.buy ? "Buy" : "Sell"}</span>
+                <span className="min-w-20 shrink-0 sm:w-28 text-right whitespace-nowrap text-fg/85">{ethText(t.eth)} ETH</span>
                 <a href={`${explorer}/tx/${t.tx}`} target="_blank" rel="noreferrer" title="Transaction on the explorer" className="w-8 shrink-0 text-right text-faint hover:text-fg">
                   {when(ctx, t.time)}
                 </a>
@@ -399,7 +415,7 @@ function BurstRow({ item, ctx, coin, fresh }: { item: BurstItem; ctx: RowContext
         {n === 1 ? (
           <>
             <span className="num font-semibold text-fg">{nameOf(ctx, item.wallets[0]!)}</span> <span className={`font-medium ${tone}`}>{verb}</span> <span className="font-semibold text-fg">{coin.symbol}</span>{" "}
-            <span className="num font-semibold text-fg">{count} times</span>
+            <span className="num font-semibold text-fg">{(made || count) === 1 ? "once" : `${made || count} times`}</span>
           </>
         ) : (
           <>
@@ -408,7 +424,7 @@ function BurstRow({ item, ctx, coin, fresh }: { item: BurstItem; ctx: RowContext
         )}
         <span className="hidden sm:inline">
           {" "}
-          <span className="text-muted">for</span> <span className="num font-semibold whitespace-nowrap text-fg">{ethText(item.eth)} ETH</span>
+          <span className="text-muted">{made === 0 ? "worth" : "for"}</span> <span className="num font-semibold whitespace-nowrap text-fg">{ethText(item.eth)} ETH</span>
         </span>
       </button>
       <div className="feed-meta">
@@ -416,11 +432,16 @@ function BurstRow({ item, ctx, coin, fresh }: { item: BurstItem; ctx: RowContext
         <MetaTime ctx={ctx} time={item.time} />
         <Tag>{count} trades</Tag>
         <span className="shrink-0">in {spanText(item.time - item.since)}</span>
-        {allBuys || allSells ? null : (
+        {split.length > 1 ? (
           <span className="num shrink-0">
-            <span className="text-ok">{item.buys} {item.buys === 1 ? "buy" : "buys"}</span>, <span className="text-down">{item.sells} {item.sells === 1 ? "sale" : "sales"}</span>
+            {split.map((part, i) => (
+              <span key={part.tone} className={part.tone}>
+                {i > 0 ? <span className="text-faint">, </span> : null}
+                {part.text}
+              </span>
+            ))}
           </span>
-        )}
+        ) : null}
         {usd ? <span className="num hidden shrink-0 sm:inline">{usd}</span> : null}
         <InlineChange ctx={ctx} coin={coin} />
         {n > 1 ? (
@@ -731,7 +752,8 @@ export function walletsIn(items: FeedItem[]): string[] {
       out.add(item.wallet);
       out.add(item.creator);
     }
-    else if (item.kind === "burst") for (const w of item.wallets.slice(0, BURST_ROWS)) out.add(w);
+    // The line names the traders; opened, it also names whoever received coins.
+    else if (item.kind === "burst") for (const w of [...item.wallets.slice(0, BURST_ROWS), ...item.trades.slice(0, BURST_ROWS).map((t) => t.wallet)]) out.add(w);
   }
   return [...out];
 }
@@ -790,8 +812,8 @@ export function Ticker({
             </Link>
             {item.kind === "trade" ? (
               <>
-                <span className={`num font-medium ${item.buy ? "text-ok" : "text-down"}`}>
-                  {item.buy ? "bought" : "sold"} {ethText(item.eth ?? 0)} ETH
+                <span className={`num font-medium ${deedTone(item)}`}>
+                  {deed(item)} {ethText(item.eth ?? 0)} ETH
                 </span>
                 of
               </>

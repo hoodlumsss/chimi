@@ -1,7 +1,8 @@
 /**
  * GET /api/inbox?wallet=0x…: { items, writable }. What other wallets did that concerns this one, newest first:
  * answers to and likes of its comments, comments on coins it launched, new followers, and buys made after its own
- * (rules in lib/chimi/inbox-rules.ts). All of it is public already, so reading takes no signature.
+ * (rules in lib/chimi/inbox-rules.ts). What a comment says is looked up as it is now, and items whose comment is gone are
+ * left out. All of it is public already, so reading takes no signature.
  */
 import { createFileRoute } from "@tanstack/react-router";
 import { isAddress } from "viem";

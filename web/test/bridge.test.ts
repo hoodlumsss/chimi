@@ -1,7 +1,7 @@
 // npm test
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { bridgeProblem, ethOf, maxBridge, mergeBridges, parseAmount, sameOwnerOnGiwa, stageOf, type BridgeItem } from "../src/lib/chimi/bridge-rules.ts";
+import { bridgeProblem, checkOwnerOnGiwa, ethOf, maxBridge, mergeBridges, parseAmount, sameOwnerOnGiwa, stageOf, type BridgeItem } from "../src/lib/chimi/bridge-rules.ts";
 
 const E = 10n ** 18n;
 
@@ -72,4 +72,16 @@ test("one row per deposit: the one that knows more wins, newest first", () => {
   );
   // A later, less-informed copy doesn't undo an arrival.
   assert.equal(mergeBridges([seen], [sent])[0]!.arrived, true);
+});
+
+test("a wallet whose code on Ethereum can't be read doesn't bridge", async () => {
+  await checkOwnerOnGiwa(async () => undefined, "Ethereum");
+  await checkOwnerOnGiwa(async () => "0x", "Ethereum");
+  await assert.rejects(checkOwnerOnGiwa(async () => "0x6080604052", "Ethereum"), /smart contract on Ethereum/);
+  await assert.rejects(
+    checkOwnerOnGiwa(async () => {
+      throw new Error("HTTP request failed.");
+    }, "Ethereum"),
+    { message: "Couldn't check your wallet on Ethereum. Try again in a moment." },
+  );
 });

@@ -5,7 +5,7 @@
  * documents read as empty and can't change.
  */
 import { clientIp } from "@/server/env";
-import { kv, kvReady, rateLimited as kvRateLimited } from "@/server/kv";
+import { kv, kvMGetJson, kvReady, rateLimited as kvRateLimited } from "@/server/kv";
 
 // Writes the document only if the revision is still the one it was read at.
 const CAS = `if (redis.call('GET', KEYS[2]) or '0') ~= ARGV[1] then return 0 end
@@ -63,8 +63,12 @@ class FileStore<T> implements DocStore<T> {
 
   async save(doc: T, rev: string) {
     if ((await this.load()).rev !== rev) return false;
-    const { writeFile } = await import("node:fs/promises");
-    await writeFile(await this.path(), JSON.stringify({ doc, rev: String(Number(rev) + 1) }));
+    const { rename, writeFile } = await import("node:fs/promises");
+    // Moved into place whole, so a request that reads at the same moment never sees half a file.
+    const path = await this.path();
+    const half = `${path}.${crypto.randomUUID()}`;
+    await writeFile(half, JSON.stringify({ doc, rev: String(Number(rev) + 1) }));
+    await rename(half, path);
     return true;
   }
 }
@@ -83,6 +87,15 @@ export function docStore<T>(key: string): DocStore<T> {
   if (kvReady()) return new RedisStore<T>(key);
   if (import.meta.env.DEV) return new FileStore<T>(key);
   return new NoStore<T>();
+}
+
+/**
+ * Many documents at once, for reading only: one Redis read for all of them. One that isn't there, or can't be read, is
+ * null and doesn't hold up the others.
+ */
+export async function loadDocs<T>(keys: string[]): Promise<(T | null)[]> {
+  if (kvReady()) return kvMGetJson<T>(keys);
+  return Promise.all(keys.map((key) => docStore<T>(key).load().then(({ doc }) => doc, () => null)));
 }
 
 const UNLOCK = `if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) end
@@ -109,3 +122,7 @@ export async function rateLimited(request: Request, name: string, limit: number,
 export function json(body: unknown, status = 200, headers: Record<string, string> = {}) {
   return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", ...headers } });
 }
+
+/** How often a write is tried when others are writing the same document, and the short random wait between tries. */
+export const WRITE_TRIES = 8;
+export const writePause = (attempt: number) => new Promise<void>((done) => setTimeout(done, attempt === 0 ? 0 : 10 + Math.random() * 30 * 2 ** Math.min(attempt, 4)));

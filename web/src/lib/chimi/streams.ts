@@ -1,3 +1,4 @@
+import { SIGNED_ON } from "@/lib/chimi/signed-on";
 import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { useChimi } from "@/components/chimi/provider";
 import { streamMessage, type StreamAction, type StreamLink, type StreamStatus, type StreamView } from "@/lib/chimi/stream-rules";
@@ -123,7 +124,7 @@ export function useStreamSend() {
       try {
         who = account ?? (await connect())?.who;
         if (!who) throw new Error("Connect a wallet first.");
-        signature = await signMessage(streamMessage(action, key, who, time));
+        signature = await signMessage(streamMessage(action, key, who, time, SIGNED_ON));
       } catch (e) {
         if (cancelled(e)) return { ok: false, error: "You cancelled the signature.", cancelled: true };
         return { ok: false, error: e instanceof Error && /No wallet|Connect/.test(e.message) ? e.message : "Your wallet couldn't sign the message." };

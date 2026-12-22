@@ -61,3 +61,12 @@ test("with nothing traded the list is the threads, and with nothing at all it is
   // A thread and a trade in the same second: the thread reads first.
   assert.equal(timelineOf([{ time: NOW, thread: 1 }], [trade(NOW)])[0]!.kind, "thread");
 });
+
+test("received coins are counted apart, and don't name anyone among the traders", () => {
+  const [run] = timelineOf([], [trade(NOW - 30), trade(NOW - 20, { wallet: B, eth: 5, received: true })]);
+  assert.ok(run?.kind === "trades");
+  assert.deepEqual([run.buys, run.sells, run.received, run.wallets, run.eth], [1, 0, 1, [A], 0.01]);
+  const [only] = timelineOf([], [trade(NOW - 20, { wallet: B, received: true })]);
+  assert.ok(only?.kind === "trades");
+  assert.deepEqual([only.buys, only.received, only.wallets], [0, 1, [B]]);
+});

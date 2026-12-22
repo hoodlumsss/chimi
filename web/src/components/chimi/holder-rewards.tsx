@@ -6,20 +6,20 @@ import type { CoinFees } from "@/lib/chimi/fee-split";
 import { bpsLabel } from "@/lib/chimi/fee-split";
 import { amountText, money } from "@/lib/chimi/format";
 import { useEthUsd } from "@/lib/chimi/live";
-import { periodBounds, periodOf } from "@/lib/chimi/flywheel-rules";
+import { nextSweepMs } from "@/lib/chimi/flywheel-rules";
 import { IconGift } from "@/components/chimi/icons";
 import { useChimi } from "@/components/chimi/provider";
 import { toast } from "@/components/chimi/toast";
 import { duration, useNow } from "@/components/chimi/rewards-bits";
+import { toastSent } from "@/components/chimi/trade-done";
+import { short } from "@/lib/chimi/market";
+import { NotConfirmed } from "@/lib/chimi/tx";
 
 /*
  * "Rewards to holders" on a coin's page (contracts/src/ChimiCoin.sol, ChimiHolderRewards.sol): the coin's share of its
  * ETH fees for holders, what has been shared so far, what is waiting for the next share (the keeper passes it on once
  * a day, after it sweeps the pools at 00:10 KST), and Claim for this wallet's part. Everything is read from the chain.
  */
-
-/** When the keeper next shares: right after its daily sweep at 00:10 KST. */
-const nextShareMs = (nowMs: number) => (periodBounds(periodOf(Math.floor(nowMs / 1000))).end + 600) * 1000;
 
 type Mine = { owed: bigint; claimed: bigint };
 
@@ -57,7 +57,8 @@ export function HolderRewardsCard({ coin, fees }: { coin: { token: Address; symb
   const now = useNow(30_000);
   const rewards = fees?.rewards;
   if (!fees || !rewards || !fees.split.coinHoldersBps) return null;
-  const untilShare = now === null ? null : nextShareMs(now) - now;
+  // The keeper shares right after its daily sweep.
+  const untilShare = now === null ? null : nextSweepMs(now) - now;
   const eth = (wei: bigint, digits = 6) => `${amountText(wei, digits)} ETH`;
   const usdOf = (wei: bigint) => (usd ? money((Number(wei) / 1e18) * usd) : undefined);
 
@@ -68,7 +69,8 @@ export function HolderRewardsCard({ coin, fees }: { coin: { token: Address; symb
       toast(amount > 0n ? { kind: "good", title: `Claimed ${eth(amount)}`, body: "It’s in your wallet as ETH." } : { kind: "info", title: "Nothing to claim yet" });
       setBump((n) => n + 1);
     } catch (e) {
-      toast({ kind: "bad", title: "The claim didn’t go through", body: (e as Error).message });
+      if (e instanceof NotConfirmed) toastSent(e.hash);
+      else toast({ kind: "bad", title: "The claim didn’t go through", body: short(e) });
     } finally {
       setBusy(false);
     }

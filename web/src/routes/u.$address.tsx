@@ -14,7 +14,7 @@ import { useTokenImages } from "@/lib/chimi/token-image";
 import { useBalances, useTrader } from "@/lib/chimi/trader";
 import { followersOf, followingOf } from "@/lib/chimi/follow-rules";
 import { useFollows } from "@/lib/chimi/follows";
-import { useWaitlistPlace } from "@/lib/chimi/waitlist";
+import { useOnWaitlist } from "@/lib/chimi/waitlist";
 import { CreatorFeesSummary, useCreatorFees } from "@/components/chimi/creator-fees";
 import { FollowButton, WalletListModal } from "@/components/chimi/follow";
 import { HouseSeal } from "@/components/chimi/house-seal";
@@ -53,8 +53,8 @@ function TraderPage() {
   const live = useMemo(() => coins.filter((c) => !c.preview), [coins]);
   const images = useTokenImages(useMemo(() => live.map((c) => c.token), [live]));
   const held = useBalances(wallet, live);
-  // A place on the mainnet waitlist shows as a chip: the OG seal to come.
-  const gate = useWaitlistPlace(wallet);
+  // Being on the mainnet waitlist shows as a chip: the OG seal to come.
+  const onWaitlist = useOnWaitlist(wallet);
   const [tab, setTab] = useState<Tab>("holdings");
   const [shown, setShown] = useState(25);
   // On your own page, the pool fees waiting on the coins you launched. Read again after a claim.
@@ -122,6 +122,7 @@ function TraderPage() {
   const house = houseOfWallet(houses?.state).get(wallet);
   const led = points?.file.led?.[wallet];
   const trades = book ? [...book.recent].reverse() : [];
+  const tradeGrid = trades.some((t) => t.received) ? TRADE_GRID_WIDE : TRADE_GRID;
   const waiting = loading && !trader;
   const behind = !!trader && trader.through > 0 && now !== null && now - trader.throughTs * 1000 > 15 * 60_000;
   const cash = (eth: number | undefined) => (eth === undefined ? "—" : ethUsd ? money(eth * ethUsd) : `${ethText(eth)} ETH`);
@@ -160,9 +161,9 @@ function TraderPage() {
                 <div className="mt-1.5 flex flex-wrap items-center gap-2">
                   {mine ? <span className="chip border-gold/30 bg-gold/10 text-gold">You</span> : null}
                   {league ? <LeagueChip league={league} /> : null}
-                  {gate ? (
-                    <Link to="/mainnet" className="chip border-gold/30 bg-gold/10 text-gold hover:border-gold/60" title="On the Chimi mainnet waitlist">
-                      Mainnet waitlist <span className="num">#{gate.toLocaleString("en-US")}</span>
+                  {onWaitlist ? (
+                    <Link to="/mainnet" className="chip border-gold/30 bg-gold/10 text-gold hover:border-gold/60" title="In line for Chimi on GIWA mainnet">
+                      On the mainnet waitlist
                     </Link>
                   ) : null}
                   {house ? (
@@ -179,7 +180,7 @@ function TraderPage() {
                     Following
                     <span className="num font-semibold text-fg">{following.length}</span>
                   </button>
-                  {book ? <span className="chip">Trading since {new Date(book.first * 1000).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}</span> : null}
+                  {book && book.trades > 0 ? <span className="chip">Trading since {new Date(book.first * 1000).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}</span> : null}
                 </div>
               </div>
             </div>
@@ -242,7 +243,7 @@ function TraderPage() {
                 ["launched", `Launched · ${launched.length}`],
               ]}
             />
-            {tab === "trades" && book && book.trades > trades.length ? <span className="hidden text-xs text-faint sm:block">The latest {trades.length}</span> : null}
+            {tab === "trades" && book && book.trades > trades.filter((t) => !t.received).length ? <span className="hidden text-xs text-faint sm:block">The latest {trades.length}</span> : null}
           </div>
 
           {tab === "holdings" ? (
@@ -324,11 +325,11 @@ function TraderPage() {
               <RowsSkeleton />
             ) : trades.length === 0 ? (
               <Empty mark="첫 거래" title="No trades yet">
-                {trader?.writable === false ? "The trade record isn’t switched on for this site yet." : "Every buy and sell this wallet makes on a Chimi coin is listed here."}
+                {trader?.writable === false ? "The trade record isn’t switched on for this site yet." : "Every buy and sell this wallet makes on a Chimi coin is listed here, and coins other wallets bought for it."}
               </Empty>
             ) : (
               <>
-                <div className={`${TRADE_GRID} th border-b border-line py-2.5`}>
+                <div className={`${tradeGrid} th border-b border-line py-2.5`}>
                   <span>Time</span>
                   <span>Coin</span>
                   <span>Type</span>
@@ -339,7 +340,7 @@ function TraderPage() {
                 {trades.slice(0, shown).map((trade) => {
                   const coin = byToken.get(trade.token);
                   return (
-                    <div key={`${trade.b}:${trade.i}`} className={`${TRADE_GRID} row-hover num border-b border-line/70 py-2.5 text-sm last:border-0`}>
+                    <div key={`${trade.b}:${trade.i}`} className={`${tradeGrid} row-hover num border-b border-line/70 py-2.5 text-sm last:border-0`}>
                       <span className="text-muted" title={new Date(trade.t * 1000).toLocaleString("en-US")}>
                         {nowSec === undefined ? "" : ago(nowSec - trade.t)}
                       </span>
@@ -351,7 +352,13 @@ function TraderPage() {
                       ) : (
                         <span className="truncate text-muted">{shortAddr(trade.token)}</span>
                       )}
-                      <span className={`font-semibold ${trade.buy ? "text-ok" : "text-down"}`}>{trade.buy ? "Buy" : "Sell"}</span>
+                      {trade.received ? (
+                        <span className="text-xs font-semibold text-muted sm:text-sm" title="Another wallet sent this buy and had the coins paid here">
+                          Received
+                        </span>
+                      ) : (
+                        <span className={`font-semibold ${trade.buy ? "text-ok" : "text-down"}`}>{trade.buy ? "Buy" : "Sell"}</span>
+                      )}
                       <span className="hidden truncate text-right sm:block">{compactCount(trade.tokens)}</span>
                       <span className="text-right">
                         {ethText(trade.eth)}
@@ -426,7 +433,7 @@ function TraderPage() {
               </div>
               <p className="num mt-3 text-[28px] leading-none font-semibold tracking-[-0.03em]">{fmtPoints(season?.points ?? 0)}</p>
               <p className="mt-1.5 text-sm text-muted">
-                {season ? "points this season" : profile?.verified === false ? "No Dojang on this wallet, so it earns no points." : "No points yet this season."}
+                {season ? "points this season" : profile?.verified === false && !profile.unknown ? "No Dojang on this wallet, so it earns no points." : "No points yet this season."}
               </p>
               {led ? (
                 <p className="mt-3 rounded-xl bg-raise px-3.5 py-2.5 text-[13px] text-muted" title="A follower bought a coin within a day of this wallet buying it">
@@ -482,6 +489,8 @@ function TraderPage() {
 
 const HOLD_GRID = "grid items-center gap-3 px-4 sm:px-5 grid-cols-[minmax(0,1fr)_6rem_6rem] md:grid-cols-[minmax(0,1.5fr)_repeat(5,minmax(0,1fr))]";
 const TRADE_GRID = "grid items-center gap-3 px-4 sm:px-5 grid-cols-[2.5rem_minmax(0,1fr)_2.5rem_5.5rem_1rem] sm:grid-cols-[3.5rem_minmax(0,1.2fr)_3.5rem_minmax(0,1fr)_minmax(0,1fr)_1rem]";
+/** The same with room for "Received" in the type column. */
+const TRADE_GRID_WIDE = "grid items-center gap-3 px-4 sm:px-5 grid-cols-[2.25rem_minmax(0,1fr)_3.25rem_5rem_1rem] sm:grid-cols-[3.5rem_minmax(0,1.2fr)_4.5rem_minmax(0,1fr)_minmax(0,1fr)_1rem]";
 
 function tone(eth: number | undefined) {
   if (eth === undefined || Math.abs(eth) <= DUST) return "";

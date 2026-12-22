@@ -10,10 +10,11 @@ import { Blockie, Note, Seg } from "@/components/chimi/ui";
 
 /*
  * Who has joined the mainnet waitlist, for the site's operator. Not linked from anywhere and not indexed. It asks for
- * the admin token (CHIMI_ADMIN_TOKEN) once and keeps it in this browser only; the list itself comes from
+ * the admin token (CHIMI_ADMIN_TOKEN) and keeps it until the tab closes; the list itself comes from
  * GET /api/waitlist?export=json with that token, so without it this page shows nothing. Newest first by default, a
  * page of rows at a time; each row is a wallet or an email, and whether each wallet on the page has a Dojang is read
- * from the chain as the page shows it.
+ * from the chain as the page shows it. Remove takes a row off the list (POST { admin: "remove", contact }) and leaves
+ * everyone else's place as it was.
  */
 
 export const Route = createFileRoute("/mainnet_/admin")({
@@ -27,7 +28,9 @@ const DAY_MS = 86_400_000;
 
 function savedToken() {
   try {
-    return localStorage.getItem(TOKEN_KEY) ?? "";
+    // It used to be kept for good, in localStorage: that copy goes.
+    localStorage.removeItem(TOKEN_KEY);
+    return sessionStorage.getItem(TOKEN_KEY) ?? "";
   } catch {
     return "";
   }
@@ -41,6 +44,18 @@ async function fetchList(token: string): Promise<WaitlistRow[]> {
   return ((await res.json()) as { entries: WaitlistRow[] }).entries;
 }
 
+async function removeFromList(token: string, contact: string) {
+  const res = await fetch("/api/waitlist", {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+    body: JSON.stringify({ admin: "remove", contact }),
+  });
+  // Not there any more: someone took it off already, and the row can go.
+  if (res.ok || res.status === 404) return;
+  const body = (await res.json().catch(() => ({}))) as { error?: string };
+  throw new Error(body.error ?? "Couldn’t remove that. Try again.");
+}
+
 function WaitlistAdmin() {
   const [token, setToken] = useState("");
   const [draft, setDraft] = useState("");
@@ -51,6 +66,9 @@ function WaitlistAdmin() {
   const [query, setQuery] = useState("");
   const [page, setPage] = useState(0);
   const [loadedAt, setLoadedAt] = useState<number | null>(null);
+  // The row whose Remove was pressed, until it is confirmed or kept.
+  const [asking, setAsking] = useState<string | null>(null);
+  const [removing, setRemoving] = useState(false);
 
   const load = useCallback(async (t: string) => {
     if (!t) return;
@@ -61,7 +79,7 @@ function WaitlistAdmin() {
       setLoadedAt(Date.now());
       setToken(t);
       try {
-        localStorage.setItem(TOKEN_KEY, t);
+        sessionStorage.setItem(TOKEN_KEY, t);
       } catch {
         /* private mode: asked again next time */
       }
@@ -73,7 +91,7 @@ function WaitlistAdmin() {
     }
   }, [rows]);
 
-  // A token saved in this browser opens the list straight away.
+  // A token kept in this tab opens the list straight away.
   useEffect(() => {
     const t = savedToken();
     if (t) void load(t);
@@ -82,13 +100,27 @@ function WaitlistAdmin() {
 
   const forget = () => {
     try {
-      localStorage.removeItem(TOKEN_KEY);
+      sessionStorage.removeItem(TOKEN_KEY);
     } catch {
       /* nothing saved */
     }
     setToken("");
     setDraft("");
     setRows(null);
+  };
+
+  const remove = async (contact: string) => {
+    setRemoving(true);
+    setError(null);
+    try {
+      await removeFromList(token, contact);
+      setRows((all) => all && all.filter((r) => r.contact !== contact));
+      setAsking(null);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setRemoving(false);
+    }
   };
 
   const download = async () => {
@@ -128,7 +160,7 @@ function WaitlistAdmin() {
             <IconLock size={20} />
           </span>
           <h1 className="mt-4 text-[22px] font-semibold tracking-[-0.02em]">Waitlist admin</h1>
-          <p className="mt-1.5 text-sm leading-relaxed text-muted">Paste the admin token (CHIMI_ADMIN_TOKEN in Vercel). It stays in this browser only.</p>
+          <p className="mt-1.5 text-sm leading-relaxed text-muted">Paste the admin token (CHIMI_ADMIN_TOKEN in Vercel). It’s kept until you close this tab.</p>
           <label className="label mt-5" htmlFor="admin-token">
             Admin token
           </label>
@@ -206,11 +238,12 @@ function WaitlistAdmin() {
       </div>
 
       <div className="card mt-4 overflow-hidden">
-        <div className="th grid grid-cols-[4.5rem_minmax(0,1fr)_5.5rem_9rem] gap-3 border-b border-line/70 px-4 py-3 max-sm:grid-cols-[3.5rem_minmax(0,1fr)_6.5rem] sm:px-5">
+        <div className="th grid grid-cols-[4.5rem_minmax(0,1fr)_5.5rem_9rem_8rem] gap-3 border-b border-line/70 px-4 py-3 max-sm:grid-cols-[3.5rem_minmax(0,1fr)_6.5rem] sm:px-5">
           <span>Place</span>
           <span>Email or wallet</span>
           <span className="max-sm:hidden">Dojang</span>
           <span className="text-right">Joined</span>
+          <span className="max-sm:hidden" />
         </div>
         {slice.length === 0 ? (
           <p className="px-5 py-10 text-center text-sm text-muted">{rows.length === 0 ? "Nobody has joined yet." : "Nothing on the list matches that."}</p>
@@ -219,8 +252,8 @@ function WaitlistAdmin() {
             {slice.map((r) => {
               const p = r.kind === "wallet" ? profiles[r.contact] : undefined;
               return (
-                <li key={r.contact} className="grid grid-cols-[4.5rem_minmax(0,1fr)_5.5rem_9rem] items-center gap-3 border-b border-line/60 px-4 py-2.5 last:border-0 max-sm:grid-cols-[3.5rem_minmax(0,1fr)_6.5rem] sm:px-5">
-                  <span className="num text-[14px] font-semibold">#{r.position.toLocaleString("en-US")}</span>
+                <li key={r.contact} className="grid grid-cols-[4.5rem_minmax(0,1fr)_5.5rem_9rem_8rem] items-center gap-3 border-b border-line/60 px-4 py-2.5 last:border-0 max-sm:grid-cols-[3.5rem_minmax(0,1fr)_6.5rem] sm:px-5">
+                  {r.position === null ? <span className="text-sm text-faint">—</span> : <span className="num text-[14px] font-semibold">#{r.position.toLocaleString("en-US")}</span>}
                   {r.kind === "wallet" ? (
                     <Link to="/u/$address" params={{ address: r.contact }} className="flex min-w-0 items-center gap-2.5 hover:text-gold">
                       <Blockie address={r.contact} size={26} />
@@ -239,11 +272,27 @@ function WaitlistAdmin() {
                     </span>
                   )}
                   <span className="max-sm:hidden">
-                    {r.kind === "email" ? <span className="text-sm text-faint">—</span> : p ? p.verified ? <DojangMark verified /> : <span className="text-sm text-faint">No</span> : <span className="skeleton h-3.5 w-8" />}
+                    {r.kind === "email" || p?.unknown ? <span className="text-sm text-faint">—</span> : p ? p.verified ? <DojangMark verified /> : <span className="text-sm text-faint">No</span> : <span className="skeleton h-3.5 w-8" />}
                   </span>
                   <span className="text-right">
                     <span className="num block text-[13px]">{new Date(r.at).toLocaleString("en-US", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}</span>
                     <span className="block text-[12px] text-faint">{ago(Math.max(0, Math.floor((now - r.at) / 1000)))} ago</span>
+                  </span>
+                  <span className="flex justify-end gap-3 text-[13px] max-sm:col-span-3">
+                    {asking === r.contact ? (
+                      <>
+                        <button type="button" disabled={removing} onClick={() => void remove(r.contact)} className="font-semibold text-down disabled:opacity-60">
+                          {removing ? "Removing…" : "Yes, remove"}
+                        </button>
+                        <button type="button" disabled={removing} onClick={() => setAsking(null)} className="text-muted hover:text-fg">
+                          Keep
+                        </button>
+                      </>
+                    ) : (
+                      <button type="button" disabled={removing} onClick={() => setAsking(r.contact)} className="text-faint hover:text-down" aria-label={`Remove ${r.contact}`}>
+                        Remove
+                      </button>
+                    )}
                   </span>
                 </li>
               );

@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { Address } from "viem";
 import { IconCheck, IconCoinTip, IconExternal } from "@/components/chimi/icons";
 import { useChimi } from "@/components/chimi/provider";
 import { LivePill } from "@/components/chimi/live-pill";
+import { SentNote, toastSent } from "@/components/chimi/trade-done";
 import { Blockie, Modal } from "@/components/chimi/ui";
 import { giwaChain } from "@/lib/chimi/chain";
 import { publicClient } from "@/lib/chimi/client";
@@ -23,6 +24,7 @@ import {
   tipMessageProblem,
 } from "@/lib/chimi/tip-rules";
 import { announceTip, type Tip } from "@/lib/chimi/tips";
+import { NotConfirmed } from "@/lib/chimi/tx";
 
 export const tipperName = (profiles: Record<string, Profile>, wallet: string) => profiles[wallet]?.name?.replace(/\.up\.id$/, "") ?? shortWallet(wallet);
 
@@ -47,6 +49,7 @@ export function TipSheet({ to, onClose, onSent }: { to: TipTo; onClose: () => vo
   const [balance, setBalance] = useState<bigint>();
   const [phase, setPhase] = useState<Phase>({ at: "form" });
   const [error, setError] = useState("");
+  const [pending, setPending] = useState<ReactNode>();
   const amountRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -76,15 +79,25 @@ export function TipSheet({ to, onClose, onSent }: { to: TipTo; onClose: () => vo
     }
     if (wei === undefined || tooMuch || messageError || busy) return;
     setError("");
+    setPending(undefined);
     setPhase({ at: "wallet" });
+    let sent = false;
     try {
-      const hash = await tip(to.token as Address, wei, cleanTipMessage(message), () => setPhase({ at: "sending" }));
+      const hash = await tip(to.token as Address, wei, cleanTipMessage(message), () => {
+        sent = true;
+        setPhase({ at: "sending" });
+      });
       announceTip(hash);
       setPhase({ at: "done", tx: hash, wei });
       onSent();
     } catch (e) {
       setPhase({ at: "form" });
-      if (!cancelled(e)) setError(short(e));
+      if (e instanceof NotConfirmed) {
+        setPending(<SentNote hash={e.hash} />);
+        toastSent(e.hash);
+        setAmount("");
+        // Saying no in the wallet needs no message. Taking a sent tip back there does: the form had moved on.
+      } else if (sent || !cancelled(e)) setError(short(e));
     }
   }
 
@@ -231,6 +244,10 @@ export function TipSheet({ to, onClose, onSent }: { to: TipTo; onClose: () => vo
         {error ? (
           <p role="alert" className="mt-3 text-center text-[13px] text-down">
             {error}
+          </p>
+        ) : pending ? (
+          <p role="status" className="mt-3 text-center text-[13px] text-muted">
+            {pending}
           </p>
         ) : null}
 

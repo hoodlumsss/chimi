@@ -4,16 +4,15 @@
  * swept position's creator share and ETH side read from the chain. The figure is kept for a couple of minutes, since
  * sweeps come about once a day.
  */
-import { createPublicClient, decodeAbiParameters, http, toEventSelector, type Address, type Hex, type PublicClient } from "viem";
+import { createPublicClient, decodeAbiParameters, http, toEventSelector, type Address, type PublicClient } from "viem";
 import deploymentJson from "../../public/deployments.json";
 import { dexesOf, giwaChain, lockerAbi, positionManagerAbi, type Deployment } from "@/lib/chimi/chain";
+import { readExplorerLogs } from "@/lib/chimi/explorer";
 import { paidToCreators, positionKey, type PositionTerms, type Sweep } from "@/lib/chimi/creator-rewards-rules";
 import { env } from "@/server/env";
 
 const deployment = deploymentJson as Deployment;
 const FEES_COLLECTED = toEventSelector("event FeesCollected(uint256 indexed tokenId, address indexed to, uint256 amount0, uint256 amount1)");
-const PAGE = 1000;
-const MAX_PAGES = 30;
 const KEEP_MS = 120_000;
 
 export type CreatorRewards = {
@@ -41,28 +40,12 @@ export async function creatorRewardsPaid(): Promise<CreatorRewards> {
   return reading;
 }
 
-type ExplorerLog = { topics: (Hex | null)[]; data: Hex };
-
 /** Every FeesCollected log on one locker. */
 async function sweepsOf(locker: Address): Promise<Sweep[]> {
-  const sweeps: Sweep[] = [];
-  for (let page = 1; page <= MAX_PAGES; page++) {
-    const url = `${giwaChain.blockExplorers.default.url}/api?module=logs&action=getLogs&address=${locker}&topic0=${FEES_COLLECTED}&fromBlock=0&toBlock=latest&page=${page}&offset=${PAGE}`;
-    const res = await fetch(url);
-    if (!res.ok) throw new Error(`explorer ${res.status}`);
-    const body = (await res.json()) as { message?: string; result?: ExplorerLog[] | string };
-    if (!Array.isArray(body.result)) {
-      if (body.message && /no (records|logs) found/i.test(body.message)) break;
-      throw new Error(body.message || "explorer error");
-    }
-    for (const log of body.result) {
-      const [amount0, amount1] = decodeAbiParameters([{ type: "uint256" }, { type: "uint256" }], log.data);
-      sweeps.push({ locker, positionId: BigInt(log.topics[1]!), amount0, amount1 });
-    }
-    if (body.result.length < PAGE) break;
-    if (page === MAX_PAGES) throw new Error("too many sweeps for the explorer window");
-  }
-  return sweeps;
+  return (await readExplorerLogs(locker, FEES_COLLECTED, 0n, "latest")).map((log) => {
+    const [amount0, amount1] = decodeAbiParameters([{ type: "uint256" }, { type: "uint256" }], log.data);
+    return { locker, positionId: BigInt(log.topics[1]!), amount0, amount1 };
+  });
 }
 
 async function read(): Promise<CreatorRewards> {

@@ -1,6 +1,7 @@
 import { decodeEventLog, formatEther, pad, parseAbiItem, toEventSelector, zeroAddress, type Address } from "viem";
 import { POOL_FEE, dexesOf, erc20Abi, factoryAbi, giwaChain, isDeployed, poolAbi, type Deployment } from "@/lib/chimi/chain";
 import { publicClient } from "@/lib/chimi/client";
+import { readExplorerLogs, type ExplorerLog } from "@/lib/chimi/explorer";
 import { markListed, markReceived, readReceived } from "@/lib/chimi/received";
 import { blocksOf, nameSellers, routerKept, sellersFromRawTransfers, sellersFromTransfers, type Unnamed as UnnamedSale } from "@/lib/chimi/sale-rules";
 
@@ -439,38 +440,12 @@ export type SwapWindow = {
 const SWAP_TOPIC = toEventSelector(swapEvent);
 const TRANSFER_TOPIC = toEventSelector(transferEvent);
 
-type ExplorerLog = {
-  blockNumber: string;
-  timeStamp: string;
-  data: `0x${string}`;
-  topics: (`0x${string}` | null)[];
-  transactionHash: `0x${string}`;
-  logIndex: string;
-};
-
 /** A custom RPC means a fork or a private node, whose blocks the public explorer has never seen. */
 const EXPLORER_KNOWS_CHAIN = !import.meta.env.VITE_GIWA_RPC;
 
-/** Every log for one event on one address between two blocks, from the chain's Blockscout indexer. */
 async function explorerLogs(address: Address, topic0: `0x${string}`, fromBlock: bigint, toBlock: bigint, topic2?: `0x${string}`): Promise<ExplorerLog[]> {
   if (!EXPLORER_KNOWS_CHAIN) throw new Error("explorer unavailable on a custom RPC");
-  const rows: ExplorerLog[] = [];
-  const pageSize = 1000;
-  const narrowed = topic2 ? `&topic2=${topic2}&topic0_2_opr=and` : "";
-  for (let page = 1; page <= 30; page++) {
-    const url = `${giwaChain.blockExplorers.default.url}/api?module=logs&action=getLogs&address=${address}&topic0=${topic0}${narrowed}&fromBlock=${fromBlock}&toBlock=${toBlock}&page=${page}&offset=${pageSize}`;
-    const res = await fetch(url);
-    if (!res.ok) throw new Error(`explorer ${res.status}`);
-    const body = (await res.json()) as { status?: string; message?: string; result?: ExplorerLog[] | string };
-    if (!Array.isArray(body.result)) {
-      if (body.message && /no (records|logs) found/i.test(body.message)) break;
-      throw new Error(body.message || "explorer error");
-    }
-    rows.push(...body.result);
-    if (body.result.length < pageSize) break;
-    if (page === 30) throw new Error("too many logs for the explorer window");
-  }
-  return rows;
+  return readExplorerLogs(address, topic0, fromBlock, toBlock, topic2);
 }
 
 /** The block `seconds` ago, estimated from the chain's recent pace, with a little slack. */
@@ -493,6 +468,36 @@ async function sellersFromExplorer(unnamed: Unnamed[], pool: Address, token: Add
 // The explorer writes zero as a bare "0x".
 const hexNumber = (hex: string | undefined) => (hex && hex !== "0x" ? Number(BigInt(hex)) : 0);
 
+/** A pool's swaps between two blocks, oldest first, with the sales and buys whose wallet still has to be looked up. */
+async function swapsFromExplorer(pool: Address, tokenIs0: boolean, fromBlock: bigint, toBlock: bigint) {
+  const swaps: PoolSwap[] = [];
+  const unnamed: Unnamed[] = [];
+  const paid: PoolSwap[] = [];
+  for (const log of await explorerLogs(pool, SWAP_TOPIC, fromBlock, toBlock)) {
+    const topics = log.topics.filter((t): t is `0x${string}` => Boolean(t));
+    const decoded = decodeEventLog({ abi: [swapEvent], data: log.data, topics: topics as [`0x${string}`, ...`0x${string}`[]] });
+    const args = decoded.args;
+    const tokenAmt = tokenIs0 ? args.amount0 : args.amount1;
+    const ethAmt = tokenIs0 ? args.amount1 : args.amount0;
+    const swap: PoolSwap = {
+      tx: log.transactionHash,
+      block: BigInt(log.blockNumber),
+      index: hexNumber(log.logIndex),
+      time: Number(BigInt(log.timeStamp)),
+      recipient: traderOf(args.recipient, pool),
+      buy: tokenAmt < 0n,
+      tokenAmount: tokenAmt < 0n ? -tokenAmt : tokenAmt,
+      ethAmount: ethAmt < 0n ? -ethAmt : ethAmt,
+      sqrtPriceX96: args.sqrtPriceX96,
+    };
+    swaps.push(swap);
+    if (routerKept(swap, args.sender)) unnamed.push({ swap, pool });
+    if (paidToWallet(swap, args.recipient)) paid.push(swap);
+  }
+  swaps.sort(bySwapOrder);
+  return { swaps, unnamed, paid };
+}
+
 /**
  * Swaps for the last `seconds`. The public RPC caps getLogs at ~10k blocks (~3h at 1s blocks),
  * so long windows read from the chain's Blockscout indexer. If the indexer is down, falls back
@@ -502,44 +507,33 @@ export async function loadSwapWindow(pool: Address, tokenIs0: boolean, seconds: 
   const latest = await publicClient.getBlock();
   const now = Number(latest.timestamp);
   try {
-    const fromBlock = await blockSecondsAgo(latest, seconds);
-    const rows: PoolSwap[] = [];
-    const unnamed: Unnamed[] = [];
-    const paid: PoolSwap[] = [];
-    const seen = new Set<string>();
-    for (const log of await explorerLogs(pool, SWAP_TOPIC, fromBlock, latest.number)) {
-      const key = `${log.transactionHash}:${log.logIndex}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      const topics = log.topics.filter((t): t is `0x${string}` => Boolean(t));
-      const decoded = decodeEventLog({ abi: [swapEvent], data: log.data, topics: topics as [`0x${string}`, ...`0x${string}`[]] });
-      const args = decoded.args;
-      const tokenAmt = tokenIs0 ? args.amount0 : args.amount1;
-      const ethAmt = tokenIs0 ? args.amount1 : args.amount0;
-      const swap: PoolSwap = {
-        tx: log.transactionHash,
-        block: BigInt(log.blockNumber),
-        index: hexNumber(log.logIndex),
-        time: Number(BigInt(log.timeStamp)),
-        recipient: traderOf(args.recipient, pool),
-        buy: tokenAmt < 0n,
-        tokenAmount: tokenAmt < 0n ? -tokenAmt : tokenAmt,
-        ethAmount: ethAmt < 0n ? -ethAmt : ethAmt,
-        sqrtPriceX96: args.sqrtPriceX96,
-      };
-      rows.push(swap);
-      if (routerKept(swap, args.sender)) unnamed.push({ swap, pool });
-      if (paidToWallet(swap, args.recipient)) paid.push(swap);
-    }
+    const { swaps, unnamed, paid } = await swapsFromExplorer(pool, tokenIs0, await blockSecondsAgo(latest, seconds), latest.number);
     await Promise.all([unnamed.length > 0 && sellersFromExplorer(unnamed, pool, token).catch(() => undefined), markListed(paid)]);
-    rows.sort(bySwapOrder);
-    return { swaps: rows, coveredFrom: now - seconds, source: "explorer" };
+    return { swaps, coveredFrom: now - seconds, source: "explorer" };
   } catch {
     const swaps = await loadSwaps(pool, tokenIs0, token);
     // loadSwaps reads 10 windows of 9,000 blocks.
     const back = await publicClient.getBlock({ blockNumber: latest.number > 90_000n ? latest.number - 90_000n : 0n });
     return { swaps, coveredFrom: back.number === 0n ? 0 : Number(back.timestamp), source: "rpc" };
   }
+}
+
+/**
+ * The last `seconds` of swaps for many pools, for adding up what was traded. Each pool is handed to `land` as soon as
+ * the explorer answers for it, so one busy pool doesn't hold up the rest; a pool it can't answer for lands as undefined.
+ * Nobody's wallet is looked up, so a sale through the router still shows the router's address.
+ */
+export async function loadTradesOf(pools: Pick<PoolRef, "pool" | "tokenIs0">[], seconds: number, land: (pool: string, swaps: PoolSwap[] | undefined) => void): Promise<void> {
+  const range = await (async () => {
+    const latest = await publicClient.getBlock();
+    return { from: await blockSecondsAgo(latest, seconds), to: latest.number };
+  })().catch(() => undefined);
+  await Promise.all(
+    pools.map(async ({ pool, tokenIs0 }) => {
+      const read = range && (await swapsFromExplorer(pool, tokenIs0, range.from, range.to).catch(() => undefined));
+      land(pool.toLowerCase(), read?.swaps);
+    }),
+  );
 }
 
 export type LaunchWindow = {

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { loadSwapWindow, type Coin, type PoolSwap } from "@/lib/chimi/market";
+import { loadSwapWindow, loadTradesOf, type Coin, type PoolSwap } from "@/lib/chimi/market";
 
 /*
  * A coin's trades as far back as they can be read. The page already follows about a day of them from the node;
@@ -60,4 +60,57 @@ export function useSwapHistory(coin: (Pick<Coin, "pool" | "tokenIs0" | "preview"
     }
     return [...byKey.values()].sort(inOrder);
   }, [old, recent, pool]);
+}
+
+/* Thirty days of many pools, for their volume -------------------------------------------------- */
+
+const MONTH_S = 30 * 86_400;
+/** What has traded since is in the day the page keeps fresh, so this copy stays good for a while. */
+const MONTH_KEEP_MS = 30 * 60_000;
+const month = new Map<string, { at: number; swaps: PoolSwap[] }>();
+
+/**
+ * The last 30 days of trades for each of these coins' pools, keyed by lowercase pool address and filled in as the
+ * explorer answers for each. A pool that isn't there yet is still being read; null means the explorer couldn't
+ * answer for it, and it is asked again every minute.
+ */
+export function useMonthOfTrades(coins: Coin[]): Record<string, PoolSwap[] | null> {
+  const key = coins
+    .filter((c) => !c.preview)
+    .map((c) => `${c.pool.toLowerCase()}:${c.tokenIs0 ? 1 : 0}`)
+    .join(",");
+  const [found, setFound] = useState<Record<string, PoolSwap[] | null>>({});
+
+  useEffect(() => {
+    if (!key) return;
+    const pools = key.split(",").map((item) => {
+      const [pool, is0] = item.split(":");
+      return { pool: pool as Coin["pool"], tokenIs0: is0 === "1" };
+    });
+    let off = false;
+    let reading = false;
+    const read = async () => {
+      const due = pools.filter(({ pool }) => Date.now() - (month.get(pool)?.at ?? 0) > MONTH_KEEP_MS);
+      if (reading || due.length === 0) return;
+      reading = true;
+      await loadTradesOf(due, MONTH_S, (pool, swaps) => {
+        if (swaps) month.set(pool, { at: Date.now(), swaps });
+        // An older copy is better than none when a later read fails.
+        if (!off) setFound((was) => ({ ...was, [pool]: swaps ?? was[pool] ?? null }));
+      });
+      reading = false;
+    };
+    // What an earlier visit read shows straight away.
+    setFound(Object.fromEntries(pools.flatMap(({ pool }) => (month.has(pool) ? [[pool, month.get(pool)!.swaps]] : []))));
+    void read();
+    const timer = setInterval(() => {
+      if (document.visibilityState === "visible") void read();
+    }, 60_000);
+    return () => {
+      off = true;
+      clearInterval(timer);
+    };
+  }, [key]);
+
+  return found;
 }

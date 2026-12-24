@@ -3,9 +3,11 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createWalletClient, custom, encodeFunctionData, type Address } from "viem";
 import { dexOf, dexesOf, erc20Abi, giwaChain, positionManagerAbi } from "@/lib/chimi/chain";
 import { publicClient } from "@/lib/chimi/client";
-import { feeLabel, loadSwapWindow, short, wethPerToken, type Coin } from "@/lib/chimi/market";
+import { useMonthOfTrades } from "@/lib/chimi/history";
+import { feeLabel, short, wethPerToken, type Coin } from "@/lib/chimi/market";
 import { compactUsd, pct } from "@/lib/chimi/format";
-import { useEthUsd } from "@/lib/chimi/live";
+import { useEthUsd, useSwaps } from "@/lib/chimi/live";
+import { byNumber, poolApr, tradedEth } from "@/lib/chimi/pool-rules";
 import { useTokenImages } from "@/lib/chimi/token-image";
 import { POOL_FEE } from "@/lib/chimi/chain";
 import { tickFromSqrtPriceX96 } from "@/lib/chimi/range";
@@ -29,14 +31,20 @@ export const Route = createFileRoute("/pools")({
 
 type Row = {
   coin: Coin;
-  /** undefined = not known (no ETH price or no swap history for that window). Never guessed. */
+  /** undefined = not known: still being read, or no ETH price. Never guessed. */
   tvlUsd?: number;
   vol1d?: number;
   vol30d?: number;
   ratio?: number;
   apr?: number;
-  source: "explorer" | "rpc";
+  /** The explorer couldn't list this pool's 30 days. */
+  no30d: boolean;
+  /** What is still on its way, so its cells wait rather than show a dash. */
+  waiting: { tvl: boolean; day: boolean; month: boolean };
 };
+
+/** What a pool holds, in wei. */
+type Reserves = { weth: bigint; token: bigint };
 
 const DAY = 86_400;
 
@@ -76,14 +84,15 @@ function money(n: number) {
 
 function PoolsPage() {
   const { coins, deployment, account, connect, ensureChain, loading } = useChimi();
-  const live = coins.filter((coin) => !coin.preview);
+  const live = useMemo(() => coins.filter((coin) => !coin.preview), [coins]);
   const ethUsd = useEthUsd();
-  const [rows, setRows] = useState<Row[]>([]);
+  const { byPool: dayTrades } = useSwaps(live);
+  const monthTrades = useMonthOfTrades(live);
+  const [reserves, setReserves] = useState<Record<string, Reserves>>({});
   const [positions, setPositions] = useState<Position[]>([]);
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState<SortKey>("vol1d");
   const [desc, setDesc] = useState(true);
-  const [loadingRows, setLoadingRows] = useState(true);
   const images = useTokenImages(useMemo(() => coins.map((coin) => coin.token), [coins]));
   const scroller = useRef<HTMLDivElement>(null);
   const [edges, setEdges] = useState({ left: false, right: false });
@@ -91,47 +100,62 @@ function PoolsPage() {
   const [busy, setBusy] = useState(false);
   const [reload, setReload] = useState(0);
 
+  // What each pool holds. All the reads travel as one request, so they run again every minute.
   useEffect(() => {
-    const listed = coins.filter((coin) => !coin.preview);
-    if (!deployment || listed.length === 0) {
-      setLoadingRows(!deployment);
-      return;
-    }
+    if (!deployment || live.length === 0) return;
     let cancel = false;
-    setLoadingRows(true);
-    void Promise.all(
-      listed.map(async (coin): Promise<Row> => {
-        const [weth, token, history] = await Promise.all([
-          publicClient.readContract({ address: deployment.weth, abi: erc20Abi, functionName: "balanceOf", args: [coin.pool] }),
-          publicClient.readContract({ address: coin.token, abi: erc20Abi, functionName: "balanceOf", args: [coin.pool] }),
-          loadSwapWindow(coin.pool, coin.tokenIs0, 30 * DAY, coin.token),
-        ]);
-        const now = Math.floor(Date.now() / 1000);
-        const price = Number(wethPerToken(coin.sqrtPriceX96, coin.tokenIs0)) / 1e18;
-        const ethIn = (since: number) =>
-          history.swaps.filter((swap) => swap.time >= since).reduce((sum, swap) => sum + Number(swap.ethAmount) / 1e18, 0);
-        const covered = (seconds: number) => history.coveredFrom <= now - seconds + 60;
-        if (!ethUsd) return { coin, source: history.source };
-        const tvlUsd = (Number(weth) / 1e18) * ethUsd + (Number(token) / 1e18) * price * ethUsd;
-        const vol1d = covered(DAY) ? ethIn(now - DAY) * ethUsd : undefined;
-        const vol30d = covered(30 * DAY) ? ethIn(now - 30 * DAY) * ethUsd : undefined;
-        const feeRate = (coin.fee ?? POOL_FEE) / 1_000_000;
-        const ratio = vol1d !== undefined && tvlUsd > 0 ? vol1d / tvlUsd : undefined;
-        const apr = vol1d !== undefined && tvlUsd > 0 ? ((vol1d * feeRate * 365) / tvlUsd) * 100 : undefined;
-        return { coin, tvlUsd, vol1d, vol30d, ratio, apr, source: history.source };
-      }),
-    )
-      .then((next) => {
-        if (!cancel) setRows(next);
-      })
-      .catch(() => undefined)
-      .finally(() => {
-        if (!cancel) setLoadingRows(false);
-      });
+    const read = async () => {
+      const found: Record<string, Reserves> = {};
+      await Promise.all(
+        live.map(async (coin) => {
+          const held = (address: Address) => publicClient.readContract({ address, abi: erc20Abi, functionName: "balanceOf", args: [coin.pool] });
+          try {
+            const [weth, token] = await Promise.all([held(deployment.weth), held(coin.token)]);
+            found[coin.pool.toLowerCase()] = { weth, token };
+          } catch {
+            // One pool that can't be read keeps what it had; the next minute asks again.
+          }
+        }),
+      );
+      if (!cancel) setReserves((was) => ({ ...was, ...found }));
+    };
+    void read();
+    const timer = setInterval(() => {
+      if (document.visibilityState === "visible") void read();
+    }, 60_000);
     return () => {
       cancel = true;
+      clearInterval(timer);
     };
-  }, [deployment, ethUsd, coins]);
+  }, [deployment, live]);
+
+  // Every pool is listed as soon as its coin is known; its numbers fill in as each read lands. The ETH price only turns
+  // the sums into dollars, so a new one doesn't read anything again.
+  const rows = useMemo(() => {
+    const now = Math.floor(Date.now() / 1000);
+    return live.map((coin): Row => {
+      const pool = coin.pool.toLowerCase();
+      const held = reserves[pool];
+      const day = dayTrades[pool];
+      const month = monthTrades[pool];
+      const price = Number(wethPerToken(coin.sqrtPriceX96, coin.tokenIs0)) / 1e18;
+      const tvl = held && Number(held.weth) / 1e18 + (Number(held.token) / 1e18) * price;
+      // The explorer leaves out some trades the node has, so neither sum shows until the node's day is in.
+      const vol1d = day && tradedEth(now - DAY, month, day);
+      const vol30d = month && day && tradedEth(now - 30 * DAY, month, day);
+      const usd = (eth: number | null | undefined) => (eth === undefined || eth === null || !ethUsd ? undefined : eth * ethUsd);
+      return {
+        coin,
+        tvlUsd: usd(tvl),
+        vol1d: usd(vol1d),
+        vol30d: usd(vol30d),
+        ratio: vol1d !== undefined && tvl ? vol1d / tvl : undefined,
+        apr: vol1d !== undefined && tvl ? poolApr(vol1d, tvl, coin.fee ?? POOL_FEE) : undefined,
+        no30d: month === null,
+        waiting: { tvl: tvl === undefined, day: !day, month: month !== null && !(month && day) },
+      };
+    });
+  }, [live, reserves, dayTrades, monthTrades, ethUsd]);
 
   useEffect(() => {
     if (!deployment || !account) {
@@ -190,16 +214,9 @@ function PoolsPage() {
       const q = query.trim().toLowerCase();
       return !q || row.coin.symbol.toLowerCase().includes(q) || row.coin.name.toLowerCase().includes(q);
     })
-    .sort((a, b) => {
-      const av = sortValue(a, sort);
-      const bv = sortValue(b, sort);
-      if (av === undefined && bv === undefined) return 0;
-      if (av === undefined) return 1;
-      if (bv === undefined) return -1;
-      return desc ? bv - av : av - bv;
-    });
-  const missing30d = rows.some((row) => row.tvlUsd !== undefined && row.vol30d === undefined);
-  const noPrice = rows.length > 0 && rows.every((row) => row.tvlUsd === undefined);
+    .sort(byNumber((row) => sortValue(row, sort), desc, (row) => row.tvlUsd));
+  const missing30d = rows.some((row) => row.no30d);
+  const noPrice = !ethUsd && rows.some((row) => !row.waiting.tvl);
 
   function sortBy(key: SortKey) {
     if (key === sort) setDesc((v) => !v);
@@ -413,15 +430,15 @@ function PoolsPage() {
                       <span className="block truncate text-[13px] text-muted">v3 · {feeLabel(row.coin.fee)}</span>
                     </span>
                   </span>
-                  <Cell value={compactUsd(row.tvlUsd)} strong />
-                  <Cell value={compactUsd(row.vol1d)} />
-                  <Cell value={compactUsd(row.vol30d)} />
-                  <Cell value={row.ratio === undefined ? "—" : row.ratio.toFixed(row.ratio < 0.1 ? 3 : 2)} muted />
-                  <Cell value={pct(row.apr)} tone={row.apr !== undefined && row.apr > 0 ? "text-ok" : undefined} last />
+                  <Cell value={compactUsd(row.tvlUsd)} waiting={row.waiting.tvl} strong />
+                  <Cell value={compactUsd(row.vol1d)} waiting={row.waiting.day} />
+                  <Cell value={compactUsd(row.vol30d)} waiting={row.waiting.month} />
+                  <Cell value={row.ratio === undefined ? "—" : row.ratio.toFixed(row.ratio < 0.1 ? 3 : 2)} waiting={row.waiting.tvl || row.waiting.day} muted />
+                  <Cell value={pct(row.apr)} waiting={row.waiting.tvl || row.waiting.day} tone={row.apr !== undefined && row.apr > 0 ? "text-ok" : undefined} last />
                 </Link>
               ))}
               {filtered.length === 0 ? (
-                (loading || loadingRows) && (loading || live.length > 0) ? (
+                loading ? (
                   <div className="divide-y divide-line/70">
                     {Array.from({ length: 4 }, (_, i) => (
                       <div key={i} className="flex items-center gap-4 px-5 py-4">
@@ -439,9 +456,9 @@ function PoolsPage() {
           </div>
         </div>
         <p className="mt-3 max-w-4xl text-xs leading-relaxed text-faint">
-          TVL is each pool’s ETH and token reserves at the pool price. Volume is the ETH side of on-chain swaps, read from the GIWA explorer. Pool APR is 1D fees × 365 ÷ TVL at the pool’s fee tier.
+          TVL is each pool’s ETH and token reserves at the pool price. Volume is the ETH side of on-chain swaps: the last day from the chain itself, the rest of the 30 days from the GIWA explorer, which can miss a few. Pool APR is 1D fees × 365 ÷ TVL at the pool’s fee tier.
           {noPrice ? " The ETH price didn’t load, so USD columns show —." : ""}
-          {missing30d ? " The explorer couldn’t be reached, so 30D volume shows — (the chain RPC only returns about a day of swaps)." : ""}
+          {missing30d ? " The explorer couldn’t list every pool’s trades, so 30D volume shows — where it’s missing." : ""}
         </p>
       </div>
     </main>
@@ -452,8 +469,12 @@ const POOL_GRID = "grid grid-cols-[minmax(11.5rem,1fr)_repeat(5,6.5rem)] items-c
 const STICKY = "sticky left-0 z-10 min-w-0 pr-3";
 const STICKY_SHADOW = "shadow-[8px_0_12px_-8px_rgba(0,0,0,.6)]";
 
-function Cell({ value, strong, muted, tone, last }: { value: string; strong?: boolean; muted?: boolean; tone?: string; last?: boolean }) {
-  return <span className={`num py-4 pr-4 text-right whitespace-nowrap ${last ? "pr-5" : ""} ${strong ? "font-medium" : ""} ${muted ? "text-muted" : ""} ${tone ?? ""}`}>{value}</span>;
+function Cell({ value, waiting, strong, muted, tone, last }: { value: string; waiting?: boolean; strong?: boolean; muted?: boolean; tone?: string; last?: boolean }) {
+  return (
+    <span className={`num py-4 pr-4 text-right whitespace-nowrap ${last ? "pr-5" : ""} ${strong ? "font-medium" : ""} ${muted ? "text-muted" : ""} ${tone ?? ""}`}>
+      {waiting ? <span role="img" aria-label="Loading" className="skeleton inline-block h-3.5 w-12 align-middle" /> : value}
+    </span>
+  );
 }
 
 function Metric({ label, value, dim, gold, action }: { label: string; value: ReactNode; dim?: boolean; gold?: boolean; action?: ReactNode }) {

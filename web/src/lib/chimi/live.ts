@@ -224,6 +224,9 @@ export function useSwaps(coins: Coin[], { live = false }: { live?: boolean } = {
     };
     read();
     const timer = setInterval(read, 60_000);
+    // A read that came up while the tab was hidden was skipped: it runs as soon as the tab is looked at. Pools read
+    // moments ago aren't asked for again.
+    document.addEventListener("visibilitychange", read);
     // A live page also asks every few seconds for just the trades since its last read.
     const tail = live
       ? setInterval(() => {
@@ -233,6 +236,7 @@ export function useSwaps(coins: Coin[], { live = false }: { live?: boolean } = {
     return () => {
       clearInterval(timer);
       clearInterval(tail);
+      document.removeEventListener("visibilitychange", read);
     };
   }, [key, live]);
   return useMemo(() => {

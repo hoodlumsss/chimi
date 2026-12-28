@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { BaseError, ContractFunctionRevertedError, parseAbi, type Address, type Hash, type WalletClient } from "viem";
 import { erc20Abi, giwaChain } from "@/lib/chimi/chain";
 import { publicClient } from "@/lib/chimi/client";
-import { EMPTY, growth, refusal, type Limits, type Position, type Tranche } from "@/lib/chimi/earn-rules";
+import { EMPTY, faucetFor, growth, refusal, type FaucetNow, type Limits, type Position, type Tranche } from "@/lib/chimi/earn-rules";
 import { NETWORK, type EarnTranche } from "@/lib/chimi/network";
 import { approveExactly, landed } from "@/lib/chimi/tx";
 
@@ -34,6 +34,16 @@ const managerAbi = parseAbi([
 ]);
 
 const gateAbi = parseAbi(["function isAllowed(address vault, address who) view returns (bool)"]);
+
+/** Mulle's test-money faucet. Its source isn't published: these are read from its code and from claims on GIWA. */
+const faucetAbi = parseAbi([
+  "function claim(address token, uint256 amount)",
+  "function maxPerClaim(address token) view returns (uint256)",
+  "function cooldown() view returns (uint256)",
+  "function lastClaimAt(address token, address who) view returns (uint256)",
+  "error CooldownActive(uint256 until)",
+  "error TokenNotSupported()",
+]);
 
 /** The vault and Chimi's token share these; the errors are Mulle's own, so a refusal can be explained. */
 const vaultAbi = parseAbi([
@@ -76,7 +86,7 @@ type Now = {
   tokensRight?: boolean;
 };
 
-type Mine = { of?: string; balance?: bigint; allowed?: boolean; places?: Partial<Record<Tranche, Position>> };
+type Mine = { of?: string; balance?: bigint; allowed?: boolean; faucet?: FaucetNow; places?: Partial<Record<Tranche, Position>> };
 
 const visible = () => typeof document === "undefined" || document.visibilityState === "visible";
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
@@ -108,11 +118,26 @@ async function readVault(): Promise<Now> {
   };
 }
 
+async function readFaucet(who: Address): Promise<FaucetNow | undefined> {
+  const { address: token, faucet } = EARN!.asset;
+  if (!faucet) return undefined;
+  const at = { address: faucet, abi: faucetAbi } as const;
+  const [max, cooldown, last, stock] = await Promise.all([
+    publicClient.readContract({ ...at, functionName: "maxPerClaim", args: [token] }),
+    publicClient.readContract({ ...at, functionName: "cooldown" }),
+    publicClient.readContract({ ...at, functionName: "lastClaimAt", args: [token, who] }),
+    publicClient.readContract({ address: token, abi: erc20Abi, functionName: "balanceOf", args: [faucet] }),
+  ]);
+  return faucetFor({ max, stock, last, cooldown, now: Math.floor(Date.now() / 1000) });
+}
+
 async function readMine(who: Address): Promise<Mine> {
   const e = EARN!;
-  const [balance, allowed, ...places] = await Promise.all([
+  const [balance, allowed, faucet, ...places] = await Promise.all([
     publicClient.readContract({ address: e.asset.address, abi: erc20Abi, functionName: "balanceOf", args: [who] }),
     publicClient.readContract({ address: e.gate, abi: gateAbi, functionName: "isAllowed", args: [TRANCHES[0]!.vault, who] }),
+    // An extra: without it the page only doesn't offer test money.
+    readFaucet(who).catch(() => undefined),
     ...TRANCHES.map(async (t): Promise<[Tranche, Position]> => {
       if (!t.token) return [t.key, EMPTY];
       const at = { address: t.token, abi: vaultAbi } as const;
@@ -128,7 +153,7 @@ async function readMine(who: Address): Promise<Mine> {
       return [t.key, { shares, depositing, filled, sharesReady, withdrawing, cashed, assetsReady }];
     }),
   ]);
-  return { of: who, balance, allowed, places: Object.fromEntries(places) };
+  return { of: who, balance, allowed, faucet, places: Object.fromEntries(places) };
 }
 
 /**
@@ -253,6 +278,20 @@ async function entryOf(key: Tranche): Promise<Address> {
 }
 
 type By = { client: WalletClient; who: Address };
+
+/** Takes test money from Mulle's faucet: as much as it gives in one go. */
+export async function claimTestMoney({ client, who }: By): Promise<{ hash: Hash; amount: bigint }> {
+  const { address: token, faucet } = EARN!.asset;
+  if (!faucet) throw new Error("There’s no faucet on this network.");
+  const now = await readFaucet(who).catch(() => {
+    throw new Error("The faucet didn’t answer. Try again in a moment.");
+  });
+  if (!now) throw new Error("The faucet is empty right now.");
+  const call = { account: who, address: faucet, abi: faucetAbi, functionName: "claim", args: [token, now.amount] } as const;
+  await publicClient.simulateContract(call).catch((err) => Promise.reject(explain(err)));
+  const hash = await client.writeContract({ ...call, chain: giwaChain });
+  return { hash: (await landed(hash, "The claim failed on-chain, so nothing arrived.")).transactionHash, amount: now.amount };
+}
 
 /** Asks to put `assets` into a part: an approval for just that amount, then the request. */
 export async function requestDeposit({ client, who }: By, key: Tranche, assets: bigint): Promise<Hash> {

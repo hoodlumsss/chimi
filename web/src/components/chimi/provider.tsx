@@ -33,7 +33,7 @@ import { publicClient } from "@/lib/chimi/client";
 import { bridgeAbi, l1Chain, l1Client } from "@/lib/chimi/bridge";
 import { CHIMI_TAG, DEPOSIT_L2_GAS, checkOwnerOnGiwa } from "@/lib/chimi/bridge-rules";
 import { forgetPass } from "@/lib/chimi/comments";
-import { claimSettled, requestDeposit, requestWithdraw } from "@/lib/chimi/earn";
+import { claimSettled, claimTestMoney, requestDeposit, requestWithdraw } from "@/lib/chimi/earn";
 import type { Tranche } from "@/lib/chimi/earn-rules";
 import type { LockedPosition } from "@/lib/chimi/fees";
 import { ethText } from "@/lib/chimi/format";
@@ -112,6 +112,8 @@ type ChimiContext = {
     deposit: (part: Tranche, assets: bigint) => Promise<`0x${string}`>;
     withdraw: (part: Tranche, shares: bigint) => Promise<`0x${string}`>;
     claim: (part: Tranche, what: "deposit" | "withdraw") => Promise<`0x${string}`>;
+    /** Testnets: free test money for the vault, from its provider's faucet. */
+    testMoney: () => Promise<{ hash: `0x${string}`; amount: bigint }>;
   };
   /** Personal-sign with the connected wallet (used to publish token pictures). */
   signMessage: (message: string) => Promise<`0x${string}`>;
@@ -625,6 +627,7 @@ export function ChimiProvider({ children }: { children: ReactNode }) {
       deposit: async (part: Tranche, assets: bigint) => requestDeposit(await ready(), part, assets),
       withdraw: async (part: Tranche, shares: bigint) => requestWithdraw(await ready(), part, shares),
       claim: async (part: Tranche, what: "deposit" | "withdraw") => claimSettled(await ready(), part, what),
+      testMoney: async () => claimTestMoney(await ready()),
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [],

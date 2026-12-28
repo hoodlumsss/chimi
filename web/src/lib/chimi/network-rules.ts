@@ -61,7 +61,7 @@ export type EarnVault = {
   gate: Address;
   /** Which Dojang the gate takes, as people know it. */
   dojang: string;
-  asset: { address: Address; symbol: string; decimals: number; /** Where to get some, if there's a public place. */ getUrl?: string };
+  asset: { address: Address; symbol: string; decimals: number; /** Hands out some for free on a testnet (Mulle's faucet). */ faucet?: Address };
   tranches: EarnTranche[];
 };
 
@@ -115,7 +115,7 @@ export const GIWA_SEPOLIA: Network = {
     manager: "0x6581f7580D0367dC1f256227683414ef0A2940eA",
     gate: "0x32D0B92a4eC3c652012b1e2a9faDd178f889d116",
     dojang: "GIWA testnet",
-    asset: { address: "0xC7aA29e2FcB71c6396650F8Cc76dDA20714A5814", symbol: "USDC", decimals: 6 },
+    asset: { address: "0xC7aA29e2FcB71c6396650F8Cc76dDA20714A5814", symbol: "USDC", decimals: 6, faucet: "0x4c7D25d35cC3ae1B5e654a049919Af3ADc36b06E" },
     tranches: [
       { key: "senior", name: "Senior", vault: "0xDdC5d0983D8fc687Ed3A4cf4e0E95410c0A48476", fixedRate: 8 },
       { key: "junior", name: "Junior", vault: "0x1BB6a1239a0Dd2711C7030774A9e482a659556F4" },

@@ -6,6 +6,7 @@ import {
   afterFee,
   bpsText,
   depositProblem,
+  faucetFor,
   growth,
   hasReady,
   isEmpty,
@@ -16,6 +17,7 @@ import {
   unitsInput,
   unitsText,
   valueOf,
+  waitText,
   withdrawProblem,
   type Limits,
 } from "../src/lib/chimi/earn-rules.ts";
@@ -114,10 +116,25 @@ test("a place in the vault: empty, waiting or ready", () => {
   assert.ok(hasReady({ ...EMPTY, cashed: 1n }));
 });
 
+test("the faucet gives once a day, never more than it holds, and never nothing", () => {
+  const f = { max: 1_000n * U, stock: 5_000_000n * U, last: 0n, cooldown: 86_400n, now: 1_798_431_800 };
+  assert.deepEqual(faucetFor(f), { amount: 1_000n * U, wait: 0 });
+  assert.deepEqual(faucetFor({ ...f, last: 1_798_431_741n }), { amount: 1_000n * U, wait: 86_341 });
+  assert.deepEqual(faucetFor({ ...f, last: 1_798_345_400n }), { amount: 1_000n * U, wait: 0 });
+  assert.deepEqual(faucetFor({ ...f, stock: 40n * U }), { amount: 40n * U, wait: 0 });
+  assert.equal(faucetFor({ ...f, stock: 0n }), undefined);
+  assert.equal(faucetFor({ ...f, max: 0n }), undefined);
+  assert.equal(waitText(86_341), "24h");
+  assert.equal(waitText(3_601), "2h");
+  assert.equal(waitText(3_600), "60 min");
+  assert.equal(waitText(20), "1 min");
+});
+
 test("Mulle's refusals are said in plain words, and unknown ones are left alone", () => {
   const say = (name?: string) => refusal(name, { dojang: "GIWA testnet" });
   assert.match(say("NotAllowed")!, /GIWA testnet Dojang/);
   assert.match(say("SeniorCapReached")!, /Senior is full/);
+  assert.match(say("CooldownActive")!, /24 hours/);
   assert.equal(say("Whatever"), undefined);
   assert.equal(say(undefined), undefined);
 });
@@ -125,7 +142,7 @@ test("Mulle's refusals are said in plain words, and unknown ones are left alone"
 test("the vault on GIWA Sepolia: Senior then Junior, in the order of Mulle's own tranche numbers", () => {
   const e = GIWA_SEPOLIA.earn!;
   assert.deepEqual(e.tranches.map((t) => t.key), ["senior", "junior"]);
-  for (const a of [e.manager, e.gate, e.asset.address, ...e.tranches.flatMap((t) => (t.token ? [t.vault, t.token] : [t.vault]))]) assert.match(a, /^0x[0-9a-fA-F]{40}$/);
+  for (const a of [e.manager, e.gate, e.asset.address, e.asset.faucet!, ...e.tranches.flatMap((t) => (t.token ? [t.vault, t.token] : [t.vault]))]) assert.match(a, /^0x[0-9a-fA-F]{40}$/);
   // Both parts open together or not at all, so nobody is offered half a vault.
   assert.ok(e.tranches.every((t) => !!t.token) || e.tranches.every((t) => !t.token));
 });

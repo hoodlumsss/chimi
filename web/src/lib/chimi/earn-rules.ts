@@ -133,6 +133,22 @@ export const isEmpty = (p: Position) => Object.values(p).every((v) => v === 0n);
 /** Whether something is settled and waiting for the wallet to claim it. */
 export const hasReady = (p: Position) => p.filled > 0n || p.cashed > 0n;
 
+/** What the test-money faucet has for a wallet: how much in one go, and how many seconds until it gives again (0 = now). */
+export type FaucetNow = { amount: bigint; wait: number };
+
+/**
+ * Mulle's faucet gives a wallet up to `max` once every `cooldown` seconds, while it has `stock`. A wallet that never
+ * claimed has `last` 0. Undefined when there is nothing to give: a claim of 0 goes through and still starts the wait.
+ */
+export function faucetFor({ max, stock, last, cooldown, now }: { max: bigint; stock: bigint; last: bigint; cooldown: bigint; now: number }): FaucetNow | undefined {
+  const amount = stock < max ? stock : max;
+  if (amount <= 0n) return undefined;
+  return { amount, wait: last === 0n ? 0 : Math.max(0, Number(last + cooldown) - now) };
+}
+
+/** A wait as people say it, rounded up so it never promises too early: "23h", "1 min". */
+export const waitText = (seconds: number) => (seconds > 3600 ? `${Math.ceil(seconds / 3600)}h` : `${Math.max(1, Math.ceil(seconds / 60))} min`);
+
 /** What to tell someone when Mulle's contracts refuse, by the name of their error. Undefined for one we don't know. */
 export function refusal(name: string | undefined, { dojang }: { dojang: string }): string | undefined {
   switch (name) {
@@ -155,6 +171,10 @@ export function refusal(name: string | undefined, { dojang }: { dojang: string }
       return "Mulle has paused this vault.";
     case "NoFeeTank":
       return "The vault can’t take new requests right now. Try again later.";
+    case "CooldownActive":
+      return "This wallet has had its test money for today. The faucet gives again 24 hours after the last time.";
+    case "TokenNotSupported":
+      return "The faucet has stopped giving this token.";
     case "NotSettled":
       return "Not settled yet. It’s ready after the next settlement.";
     case "NothingClaimable":

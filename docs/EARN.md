@@ -21,7 +21,9 @@ That opens deposits and adds the Earn tab under DEX, the footer link, the search
 
 Before any deposit, withdrawal or claim, the page asks the token which vault it belongs to. If it isn't the one listed next to it, the page stays closed, so a swapped or mistyped address can't take money.
 
-If there is a faucet for the vault's USDC, put it in `asset.getUrl` and the page offers it to a wallet with none.
+## Test USDC
+
+The vault takes one test USDC, listed as `asset` in the same place. Other test USDC tokens don't work with it. Mulle's faucet (`asset.faucet`) gives a wallet up to 1,000 of it once every 24 hours, and the page offers that to a wallet with less than 1,000. Leave `faucet` out on mainnet.
 
 ## How a deposit works
 
@@ -36,7 +38,7 @@ The vault only lets in wallets with a Dojang from the issuer it accepts (on GIWA
 ## What it doesn't do
 
 - **Refunds.** If Mulle refunds a request instead of filling it, the money is claimed from Mulle's own contract. The page doesn't show that yet.
-- **Region checks.** Mulle's own site and API check a visitor's region. This page calls the contracts directly, so that check doesn't run here. Agree with Mulle what it needs before mainnet.
+- **Region checks.** Mulle checks a visitor's region when its API approves a deposit. Wallets with a Dojang don't need that approval on GIWA Sepolia, so the check doesn't apply here. Mainnet's rules aren't set yet: agree them with Mulle first.
 - **Deposits made elsewhere.** A request made on Mulle's site shows up here too. Claimed here, its shares arrive as Chimi's token, so they are withdrawn from here as well.
 
 ## Trying it on a local copy

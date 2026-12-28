@@ -1,7 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useState } from "react";
 import { EARN, EARN_OPEN, TRANCHES, useEarn, useEarnHistory } from "@/lib/chimi/earn";
-import { EMPTY, afterFee, bpsText, depositProblem, hasReady, isEmpty, parseUnits, sharesFor, sharesToRedeem, unitsInput, unitsText, valueOf, withdrawProblem, type Tranche } from "@/lib/chimi/earn-rules";
+import { EMPTY, afterFee, bpsText, depositProblem, hasReady, isEmpty, parseUnits, sharesFor, sharesToRedeem, unitsInput, unitsText, valueOf, waitText, withdrawProblem, type Tranche } from "@/lib/chimi/earn-rules";
 import { giwaChain } from "@/lib/chimi/chain";
 import { ago } from "@/lib/chimi/format";
 import { DOJANG_URL } from "@/lib/chimi/identity";
@@ -55,6 +55,7 @@ function Earn() {
   const [text, setText] = useState("");
   const [busy, setBusy] = useState("");
   const [claiming, setClaiming] = useState<{ part: Tranche; what: "deposit" | "withdraw" }>();
+  const [taking, setTaking] = useState(false);
   const [note, setNote] = useState<{ kind: "" | "bad" | "good"; text: string }>({ kind: "", text: "" });
   const { limits, vaults, tokensRight, mine, failed, refresh } = useEarn(account);
   const { week, settledAt } = useEarnHistory();
@@ -70,6 +71,7 @@ function Earn() {
   // Tokens that don't answer for their vaults close the page to money, the same as not having them.
   const open = EARN_OPEN && tokensRight !== false;
   const held = place && now?.price !== undefined ? valueOf(place.shares, now.price) : undefined;
+  const faucet = mine.faucet;
   const available = depositing ? mine.balance : held;
   const problem = depositing
     ? depositProblem({ text, decimals, symbol, limits, balance: mine.balance, tranche: part })
@@ -150,6 +152,20 @@ function Earn() {
       else toast({ kind: "bad", title: "Couldn’t claim that", body: short(err) });
     } finally {
       setClaiming(undefined);
+      refresh();
+    }
+  }
+
+  async function testMoney() {
+    setTaking(true);
+    setNote({ kind: "", text: "" });
+    try {
+      const { hash, amount: got } = await earn.testMoney();
+      toast({ kind: "good", title: `${unitsText(got, decimals)} test ${symbol} is in your wallet`, body: `From ${e.provider.name}’s faucet. You can get more in a day.`, href: `${explorer}/tx/${hash}` });
+    } catch (err) {
+      failedWith(err);
+    } finally {
+      setTaking(false);
       refresh();
     }
   }
@@ -276,13 +292,17 @@ function Earn() {
                 </a>
               </p>
             ) : null}
-            {open && account && depositing && mine.balance === 0n && e.asset.getUrl ? (
-              <p className="mt-3 px-2 text-[13px] text-muted">
-                No {symbol} in this wallet.{" "}
-                <a href={e.asset.getUrl} target="_blank" rel="noopener noreferrer" className="font-medium text-gold hover:underline">
-                  Get some ↗
-                </a>
-              </p>
+            {/* Offered while the wallet has less than one claim's worth; once it's used, only a wallet that can't deposit hears when. */}
+            {open && depositing && !noDojang && faucet && mine.balance !== undefined && mine.balance < faucet.amount && (faucet.wait === 0 || (limits && mine.balance < limits.min)) ? (
+              <div className="mt-3 flex items-center justify-between gap-3 rounded-xl border border-line bg-bg/60 py-2 pr-2 pl-4 text-[13px]">
+                <span className="text-muted">{faucet.wait === 0 ? `Free test ${symbol}, once a day.` : `More free test ${symbol} in ${waitText(faucet.wait)}.`}</span>
+                {faucet.wait === 0 ? (
+                  <button type="button" disabled={taking || !!busy} onClick={() => void testMoney()} className="btn btn-sm btn-secondary shrink-0">
+                    {taking ? <span className="spinner" aria-hidden /> : null}
+                    {taking ? "Getting it" : `Get ${unitsText(faucet.amount, decimals)} ${symbol}`}
+                  </button>
+                ) : null}
+              </div>
             ) : null}
             <p className="mt-4 px-2 text-[13px] leading-relaxed text-faint">
               A request can’t be cancelled, and its price is set when it settles.{NETWORK.testnet ? ` This is ${NETWORK.name} test ${symbol}, worth nothing outside the testnet.` : ""}

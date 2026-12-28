@@ -85,6 +85,8 @@ export const lockerAbi = parseAbi([
   "function creatorSplits(uint256 tokenId) view returns (address wallet, uint16 bps)",
   "function stakerSplits(uint256 tokenId) view returns (address wallet, uint16 bps)",
   "function locks(uint256 tokenId) view returns (address beneficiary, uint64 unlockTime, bool withdrawn, address backingWallet, uint16 backingBps)",
+  // A creator's or the platform's share that reached a plain wallet as ETH (a locker with `ethPayouts`).
+  "event PaidInEth(address indexed to, uint256 amount)",
 ]);
 
 export const tipsAbi = parseAbi([
@@ -230,6 +232,12 @@ export type Deployment = {
    * launch through `launch`/`launchLocked`. Absent until it's deployed.
    */
   holderRewards?: { address: Address; block: number };
+  /**
+   * The lockers pay a creator's and the platform's share of the ETH side as ETH when the wallet is a plain one (a
+   * contract still gets wrapped ETH). Absent while they pay wrapped ETH to everyone. `block` is about when they
+   * were upgraded.
+   */
+  ethPayouts?: { block: number };
 };
 
 /** The DEXes, oldest first. A deployment from before the second one has just its first. */

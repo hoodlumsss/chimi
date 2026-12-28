@@ -16,6 +16,7 @@ import {MonLock} from "../src/MonLock.sol";
 import {ChimiFlywheel} from "../src/ChimiFlywheel.sol";
 import {ChimiBurner, CoinBurner} from "../src/ChimiBurner.sol";
 import {ChimiPadV2} from "../src/ChimiPadV2.sol";
+import {EthPaid} from "./EthPaid.sol";
 
 interface IV3FactoryFC {
     function setOwner(address owner) external;
@@ -47,7 +48,7 @@ contract TwoLaunches {
 /// @notice The launch fee choice on top of the stack as it stands on GIWA Sepolia: CHIMI on the first DEX, the 2% DEX
 ///         and the flywheel, and one coin already launched at 70/15/15. Two worlds so both currency orders run: `lo`
 ///         has WETH at a low address (every launch token is currency1, like the live coins), `hi` at a high one.
-contract ChimiFeeChoiceTest is Test {
+contract ChimiFeeChoiceTest is Test, EthPaid {
     address internal constant WETH_LOW = address(0x1000);
     address internal constant WETH_HIGH = 0xFFFFFfFfFffffFFfFFffFFFffFfFffFfFFFffFF0;
     address internal constant DEAD = 0x000000000000000000000000000000000000dEaD;
@@ -178,6 +179,7 @@ contract ChimiFeeChoiceTest is Test {
     {
         uint256 bought = _buy(w, token, 1 ether);
         _sell(w, token, bought);
+        _mark(creator, platform);
         vm.prank(stranger);
         (uint256 a0, uint256 a1) = w.locker.collectFees(positionId);
         (wethFee, tokenFee) = w.tokenIs0 ? (a1, a0) : (a0, a1);
@@ -343,9 +345,10 @@ contract ChimiFeeChoiceTest is Test {
         IERC20 weth = IERC20(w.weth);
         assertEq(weth.balanceOf(coinBurner), toOwnBurn, "own burn 10%, in WETH");
         assertEq(address(w.burner).balance, toChimiBurn, "CHIMI burn 5%, as ETH");
-        assertEq(weth.balanceOf(creator), toCreator, "creator 70%, in WETH");
-        assertEq(weth.balanceOf(platform), wethFee - toOwnBurn - toChimiBurn - toCreator, "platform the other 15%");
-        assertApproxEqAbs(weth.balanceOf(platform), (wethFee * 1_500) / 10_000, 3);
+        assertEq(_ethPaid(creator), toCreator, "creator 70%, as ETH");
+        assertEq(_ethPaid(platform), wethFee - toOwnBurn - toChimiBurn - toCreator, "platform the other 15%, as ETH");
+        assertApproxEqAbs(_ethPaid(platform), (wethFee * 1_500) / 10_000, 3);
+        assertEq(weth.balanceOf(creator) + weth.balanceOf(platform), 0, "none of it is left wrapped");
         assertEq(IERC20(token).balanceOf(DEAD), tokenFee, "the coin side still burns");
         assertEq(address(w.fly).balance, 0, "nothing to the flywheel");
     }
@@ -365,9 +368,10 @@ contract ChimiFeeChoiceTest is Test {
         uint256 toCreator = (wethFee * 8_000) / 10_000;
         IERC20 weth = IERC20(w.weth);
         assertEq(address(w.burner).balance, toChimiBurn, "CHIMI burn 5%, as ETH");
-        assertEq(weth.balanceOf(creator), toCreator, "creator 80%, in WETH");
-        assertEq(weth.balanceOf(platform), wethFee - toChimiBurn - toCreator, "platform the other 15%");
-        assertApproxEqAbs(weth.balanceOf(platform), (wethFee * 1_500) / 10_000, 3);
+        assertEq(_ethPaid(creator), toCreator, "creator 80%, as ETH");
+        assertEq(_ethPaid(platform), wethFee - toChimiBurn - toCreator, "platform the other 15%, as ETH");
+        assertApproxEqAbs(_ethPaid(platform), (wethFee * 1_500) / 10_000, 3);
+        assertEq(weth.balanceOf(creator) + weth.balanceOf(platform), 0, "none of it is left wrapped");
         assertEq(IERC20(token).balanceOf(DEAD), tokenFee);
     }
 

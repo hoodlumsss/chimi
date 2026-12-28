@@ -14,6 +14,7 @@ import {ChimiTips} from "../src/ChimiTips.sol";
 import {InstantErc20QuoteFactory} from "../src/InstantErc20QuoteFactory.sol";
 import {InstantErc20QuoteFactoryProxyInit} from "../src/InstantErc20QuoteFactoryProxyInit.sol";
 import {MonLock} from "../src/MonLock.sol";
+import {EthPaid} from "./EthPaid.sol";
 
 interface IRouterMain {
     struct ExactInputSingleParams {
@@ -31,7 +32,7 @@ interface IRouterMain {
 
 /// @notice Chimi on a fresh chain in the mainnet order (script/ChimiMainnet.sol): the stack, CHIMI launched on it, the
 ///         burns, tips. WETH sits where GIWA has it, 0x4200…0006.
-contract ChimiMainnetTest is Test {
+contract ChimiMainnetTest is Test, EthPaid {
     address internal constant WETH = 0x4200000000000000000000000000000000000006;
     address internal constant DEAD = 0x000000000000000000000000000000000000dEaD;
     uint24 internal constant FEE = 20_000;
@@ -104,6 +105,7 @@ contract ChimiMainnetTest is Test {
     /// @dev A 1 ETH buy and its sale, then anyone sweeps the fees. Returns the ETH-side fee.
     function _tradeAndSweep(address token, uint256 positionId) internal returns (uint256 wethFee) {
         _sell(s.swapRouter02, FEE, token, _buy(s.swapRouter02, FEE, token, 1 ether));
+        _mark(creator, platform);
         vm.prank(stranger);
         (uint256 a0, uint256 a1) = locker.collectFees(positionId);
         wethFee = token < WETH ? a1 : a0;
@@ -172,8 +174,9 @@ contract ChimiMainnetTest is Test {
         uint256 wethFee = _tradeAndSweep(token, id);
         assertApproxEqAbs(wethFee, 0.02 ether, 10, "2% of the buy");
         assertEq(address(burner).balance, (wethFee * 500) / 10_000, "CHIMI burn 5%");
-        assertEq(IERC20(WETH).balanceOf(creator), (wethFee * 8_000) / 10_000, "creator 80%");
-        assertApproxEqAbs(IERC20(WETH).balanceOf(platform), (wethFee * 1_500) / 10_000, 3, "platform 15%");
+        assertEq(_ethPaid(creator), (wethFee * 8_000) / 10_000, "creator 80%, as ETH");
+        assertApproxEqAbs(_ethPaid(platform), (wethFee * 1_500) / 10_000, 3, "platform 15%, as ETH");
+        assertEq(IERC20(WETH).balanceOf(creator) + IERC20(WETH).balanceOf(platform), 0, "none of it is left wrapped");
     }
 
     function test_a_burning_coin_splits_70_10_5_15() public {
@@ -183,8 +186,9 @@ contract ChimiMainnetTest is Test {
         uint256 wethFee = _tradeAndSweep(token, id);
         assertEq(IERC20(WETH).balanceOf(coinBurner), (wethFee * 1_000) / 10_000, "own burn 10%");
         assertEq(address(burner).balance, (wethFee * 500) / 10_000, "CHIMI burn 5%");
-        assertEq(IERC20(WETH).balanceOf(creator), (wethFee * 7_000) / 10_000, "creator 70%");
-        assertApproxEqAbs(IERC20(WETH).balanceOf(platform), (wethFee * 1_500) / 10_000, 3, "platform 15%");
+        assertEq(_ethPaid(creator), (wethFee * 7_000) / 10_000, "creator 70%, as ETH");
+        assertApproxEqAbs(_ethPaid(platform), (wethFee * 1_500) / 10_000, 3, "platform 15%, as ETH");
+        assertEq(IERC20(WETH).balanceOf(creator) + IERC20(WETH).balanceOf(platform), 0, "none of it is left wrapped");
     }
 
     function test_the_keeper_burns_chimi_and_a_burning_coin() public {

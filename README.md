@@ -87,6 +87,28 @@ PRIVATE_KEY=0x… forge script script/DeployChimiFeeChoice.s.sol \
 
 `KEEPER` defaults to the flywheel's keeper and `RETARGET=false` leaves coins already launched on the flywheel. The script adds `burner` to `web/public/deployments.json`; the app shows the choice once it's there. The keeper burns CHIMI from the burner and each coin from its own burner after the sweep, fullest first and at most 15 coins a run, on the same terms.
 
+### Fees paid in ETH
+
+A locker used to pay every share of the ETH side as wrapped ETH, so a creator's 70% and the platform's share arrived as a token that had to be unwrapped. The locker now unwraps those two shares itself when the wallet is a plain one, and they arrive as ETH (`MonLock._payOut`).
+
+- **A plain wallet** (an address with no code) is paid ETH. The locker logs `PaidInEth(to, amount)` for it.
+- **A contract** is paid wrapped ETH, exactly as before. It may only know how to handle the token, and one that forwards whatever ETH it receives would send the share somewhere else. A wallet that has delegated to code (EIP-7702) counts as a contract.
+- **Nothing can hold up a sweep.** No code runs at a plain wallet, and the send is given no gas of its own, so an address that turns out to be a precompile can't burn a sweep's gas. If the ETH can't be delivered, the share is wrapped again and paid as the token.
+- **The other shares are untouched:** the coin's own burn and its holder rewards still get wrapped ETH, the CHIMI burn still gets ETH, and the coin side is still burned.
+
+The locker reads which token is wrapped ETH from its position manager (`WETH9()`) when it is deployed and keeps it in its code, so the upgrade adds no storage and every lock keeps its term, wallets and shares.
+
+- **`script/ChimiEthPayouts.sol`** builds a new implementation on a locker's own position manager and upgrades the locker. `script/DeployChimiEthPayouts.s.sol` runs it for every DEX's locker on GIWA Sepolia, checks that each locker's settings and every lock are what they were, and adds `ethPayouts` to `web/public/deployments.json`. The owner of the lockers' ProxyAdmins signs it.
+
+Run from `contracts/`, signed by the owner of the lockers' ProxyAdmins, with the default profile (the one the live lockers were built with):
+
+```
+PRIVATE_KEY=0x… forge script script/DeployChimiEthPayouts.s.sol \
+  --rpc-url https://sepolia-rpc.giwa.io --broadcast --slow
+```
+
+- **Tests:** `test/ChimiEthPayouts.t.sol` covers plain wallets in both currency orders, contracts, a delegated wallet, an address that can't be paid, a batch, and the upgrade. `test/ChimiEthPayoutsLive.t.sol` runs on a fork of GIWA Sepolia: it sweeps every live position on the code that is live and again on the new code from the same state, and checks every wallet on a lock got the same amount, plain wallets in ETH and contracts exactly as before (`GIWA_RPC=… forge test --match-contract ChimiEthPayoutsLiveForkTest`).
+
 ## Site
 
 ```
@@ -161,7 +183,7 @@ The app picks each coin's DEX by the factory that made its pool (`dexOf` in `web
 
 - A coin's page shows its creator a **Your creator fees** card with the amount waiting and a Claim button (`web/src/components/chimi/creator-fees.tsx`).
 - A trader's own page lists the fees waiting on each coin they launched, with one button that sweeps them all (`collectFeesBatch`).
-- The locker pays wrapped ETH, so a claim is two confirmations: the sweep, then unwrapping what arrived. Turning down the second leaves the wrapped ETH in the wallet; the trade panel offers to unwrap any the wallet holds.
+- Once the lockers pay in ETH (`ethPayouts` in `deployments.json`), a claim from a plain wallet is one confirmation and the ETH is there. A wallet that is a contract, or any wallet before that upgrade, is paid wrapped ETH, and the claim offers a second confirmation that unwraps what arrived. Turning that down leaves the wrapped ETH in the wallet; the trade panel offers to unwrap any the wallet holds. What a claim paid, and in which form, is read from its receipt (`web/src/lib/chimi/claim-rules.ts`).
 - The amount waiting is a dry run of the sweep (`web/src/lib/chimi/fees.ts`).
 
 ### Docs

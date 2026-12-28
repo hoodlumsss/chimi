@@ -1,7 +1,7 @@
 /*
  * What Chimi has paid its creators. Every sweep of a coin's launch position (the keeper's daily one, or a creator's
  * own) logs FeesCollected on the locker with what it took from the pool; the locker then sends the creator their
- * share of the ETH side, rounded down, as wrapped ETH. Adding up each sweep's creator share the way the locker works
+ * share of the ETH side, rounded down, as ETH or as wrapped ETH. Adding up each sweep's creator share the way the locker works
  * it out gives what creators have been paid. Fees still sitting in a pool haven't been paid yet, so they don't count.
  */
 

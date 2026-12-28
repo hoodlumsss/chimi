@@ -11,6 +11,7 @@ import {InstantErc20QuoteFactory} from "../src/InstantErc20QuoteFactory.sol";
 import {MonLock} from "../src/MonLock.sol";
 import {ChimiFlywheel} from "../src/ChimiFlywheel.sol";
 import {PriceMath} from "../src/PriceMath.sol";
+import {EthPaid} from "./EthPaid.sol";
 
 interface IV3FactoryT {
     function owner() external view returns (address);
@@ -59,7 +60,7 @@ contract RefusesEth {
 /// @notice The second DEX and the flywheel, on top of a first stack with CHIMI already launched on it (as on
 ///         GIWA Sepolia). Two worlds so both currency orders run: `lo` has WETH at a low address (every
 ///         launch token is currency1, like the live coins), `hi` at a high one.
-contract ChimiFlywheelTest is Test {
+contract ChimiFlywheelTest is Test, EthPaid {
     address internal constant WETH_LOW = address(0x1000);
     address internal constant WETH_HIGH = 0xFFFFFfFfFffffFFfFFffFFFffFfFffFfFFFffFF0;
     address internal constant DEAD = 0x000000000000000000000000000000000000dEaD;
@@ -223,9 +224,10 @@ contract ChimiFlywheelTest is Test {
     function test_old_coins_fees_still_go_70_30_and_nothing_to_the_flywheel() public {
         uint256 bought = _buy(lo.v1.swapRouter02, lo.weth, lo.chimi, OLD_FEE, trader, 1 ether);
         bought;
+        _mark(chimiCreator, platform);
         lo.oldLocker.collectFees(lo.chimiPosition);
-        assertApproxEqAbs(IERC20(lo.weth).balanceOf(chimiCreator), 0.007 ether, 10);
-        assertApproxEqAbs(IERC20(lo.weth).balanceOf(platform), 0.003 ether, 10);
+        assertApproxEqAbs(_ethPaid(chimiCreator), 0.007 ether, 10);
+        assertApproxEqAbs(_ethPaid(platform), 0.003 ether, 10);
         assertEq(address(lo.fly).balance, 0);
     }
 
@@ -281,6 +283,7 @@ contract ChimiFlywheelTest is Test {
         uint256 bought = _buy(w.v2.swapRouter02, w.weth, token, NEW_FEE, trader, 1 ether);
         _sell(w.v2.swapRouter02, w.weth, token, NEW_FEE, trader, bought);
 
+        _mark(creator, platform);
         vm.prank(stranger);
         (uint256 a0, uint256 a1) = w.newLocker.collectFees(pool.positionId);
         (uint256 wethFee, uint256 tokenFee) = w.tokenIs0 ? (a1, a0) : (a0, a1);
@@ -290,10 +293,12 @@ contract ChimiFlywheelTest is Test {
         uint256 toCreator = (wethFee * 7_000) / 10_000;
         uint256 toFlywheel = (wethFee * 1_500) / 10_000;
         IERC20 weth = IERC20(w.weth);
-        assertEq(weth.balanceOf(creator), toCreator, "creator 70%, in WETH");
+        assertEq(_ethPaid(creator), toCreator, "creator 70%, as ETH");
+        assertEq(weth.balanceOf(creator), 0, "none of it is left wrapped");
         assertEq(address(w.fly).balance, toFlywheel, "flywheel 15%, as ETH");
         assertEq(weth.balanceOf(address(w.fly)), 0);
-        assertEq(weth.balanceOf(platform), wethFee - toCreator - toFlywheel, "platform the other 15%");
+        assertEq(_ethPaid(platform), wethFee - toCreator - toFlywheel, "platform the other 15%, as ETH");
+        assertEq(weth.balanceOf(platform), 0);
         assertEq(IERC20(token).balanceOf(DEAD), tokenFee, "the coin side still burns");
         assertEq(weth.balanceOf(address(w.newLocker)), 0);
         assertEq(address(w.newLocker).balance, 0);

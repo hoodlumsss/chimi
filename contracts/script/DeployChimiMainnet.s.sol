@@ -145,6 +145,7 @@ contract DeployChimiMainnet is Script {
         require(bps.lpMemeCreatorBps() == 8_000 && bps.lpMemeStakerBps() == 500, "plain split");
         require(bps.lpBackingBps() == 1_000 && bps.lpStakerBps() == 500 && bps.lpCreatorBps() == 7_000, "burning split");
         require(MonLock(payable(s.locker)).owner() == p.owner, "locker owner");
+        require(MonLock(payable(s.locker)).WETH9() == p.weth, "the locker's wrapped ETH");
         if (stackOnly) return;
         require(address(pad.BURNER()) == b.burner, "pad not upgraded");
         require(address(pad.CREATOR_LOCK()) == b.creatorLock, "creator lock");
@@ -201,7 +202,10 @@ contract DeployChimiMainnet is Script {
         // serializeString nests a value that is a JSON object (burner, tips below) but keeps an array as a string, so the
         // DEX list goes in as a string and is put back as an array at the end.
         string memory dexes = string.concat("[", dexJson, "]");
-        string memory json = vm.serializeString(root, "dexes", dexes);
+        vm.serializeString(root, "dexes", dexes);
+        // The locker is today's code from the start: a creator's and the platform's share reach a plain wallet as ETH.
+        string memory ep = "ethPayouts";
+        string memory json = vm.serializeString(root, "ethPayouts", vm.serializeUint(ep, "block", block.number));
         if (b.burner != address(0)) {
             string memory burner = "burner";
             vm.serializeAddress(burner, "address", b.burner);

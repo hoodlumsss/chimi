@@ -56,8 +56,11 @@ interface INonfungiblePositionManager {
 
 /// @notice WETH9 unwrap — MonLock unwraps the staker's quote slice and `call{value:}` pushes native
 ///         to the staking pool (WETH9's `transfer` only forwards 2300 gas, too little for staking).
+///         A creator's or the platform's slice going to a plain wallet is unwrapped the same way; `deposit`
+///         wraps it again if the ETH can't be delivered.
 interface IWETH9 {
     function withdraw(uint256 amount) external;
+    function deposit() external payable;
 }
 
 /// @dev Current LP-creator-fee-leg recipient for a launch token, per the factory that stamped this
@@ -99,6 +102,10 @@ contract MonLock is ReentrancyGuard {
     uint64 public constant MIN_LOCK_DURATION = 30 days;
 
     INonfungiblePositionManager public immutable POSITION_MANAGER;
+    /// @notice The chain's wrapped ETH, as the position manager names it (zero if it names none). A creator's or
+    ///         the platform's share of it is paid out as ETH to a plain wallet; see `_payOut`. It lives in the
+    ///         code, not in storage, so an upgraded proxy's locks are untouched.
+    address public immutable WETH9;
 
     /// @notice Owner may ONLY change defaults for future locks, set the stamper, + transfer ownership.
     address public owner;
@@ -181,6 +188,9 @@ contract MonLock is ReentrancyGuard {
     event FeesCollected(uint256 indexed tokenId, address indexed to, uint256 amount0, uint256 amount1);
     event FeesSplit(uint256 indexed tokenId, address indexed backingWallet, uint256 backing0, uint256 backing1);
     event LaunchFeesBurned(uint256 indexed tokenId, address indexed token, uint256 amount);
+    /// @notice A creator's or the platform's share of wrapped ETH was unwrapped and paid to `to` as ETH. A share
+    ///         paid as the token shows as the token's own Transfer instead.
+    event PaidInEth(address indexed to, uint256 amount);
     event CreatorSplitSynced(uint256 indexed tokenId, address indexed oldWallet, address indexed newWallet);
     event PositionWithdrawn(uint256 indexed tokenId, address indexed to);
     event LockExtended(uint256 indexed tokenId, uint64 newUnlockTime);
@@ -220,6 +230,10 @@ contract MonLock is ReentrancyGuard {
         if (defaultLockDuration_ == 0) revert ZeroDuration();
         if (defaultLockDuration_ < MIN_LOCK_DURATION) revert DurationTooShort();
         POSITION_MANAGER = INonfungiblePositionManager(positionManager_);
+        // Uniswap's position manager names the wrapped ETH it was deployed with. One that doesn't leaves this at
+        // zero, and every share is then paid as the token.
+        (bool named, bytes memory weth) = positionManager_.staticcall(abi.encodeWithSignature("WETH9()"));
+        WETH9 = named && weth.length == 32 ? abi.decode(weth, (address)) : address(0);
         defaultBeneficiary = defaultBeneficiary_;
         owner = owner_;
         defaultLockDuration = defaultLockDuration_;
@@ -621,8 +635,9 @@ contract MonLock is ReentrancyGuard {
         return _splitQuote(token, amount, l.backingWallet, l.backingBps, s.wallet, s.bps, c.wallet, c.bps, l.beneficiary);
     }
 
-    /// @dev Quote-side split for backed tokens. Staker leg is unwrapped to native before push; creator
-    ///      leg is a plain ERC-20 transfer (creators expect the quote token directly, same as backing).
+    /// @dev Quote-side split for backed tokens. Staker leg is unwrapped to native before push; backing
+    ///      leg is a plain ERC-20 transfer. The creator's and the beneficiary's legs go through `_payOut`:
+    ///      ETH to a plain wallet when the quote is wrapped ETH, the token otherwise.
     function _splitQuote(
         address token,
         uint256 amount,
@@ -641,8 +656,31 @@ contract MonLock is ReentrancyGuard {
         uint256 toBeneficiary = amount - toBacking - toStaker - toCreator;
         if (toBacking > 0) IERC20(token).safeTransfer(backing, toBacking);
         if (toStaker > 0) _pushQuoteToStaking(staker, token, toStaker, beneficiary);
-        if (toCreator > 0) IERC20(token).safeTransfer(creator, toCreator);
-        if (toBeneficiary > 0) IERC20(token).safeTransfer(beneficiary, toBeneficiary);
+        if (toCreator > 0) _payOut(creator, token, toCreator);
+        if (toBeneficiary > 0) _payOut(beneficiary, token, toBeneficiary);
+    }
+
+    /// @dev Pay a creator's or the platform's share of the quote token.
+    ///      - Wrapped ETH going to a plain wallet (an address with no code) is unwrapped and sent as ETH, so it
+    ///        arrives ready to spend. No code runs there, so the send is given no gas of its own (only the 2,300
+    ///        that comes with any payment): an address that turns out to be a precompile can't burn the sweep's gas.
+    ///      - A contract gets the token, as it always has: it may only know how to handle the token, and one that
+    ///        forwards whatever ETH it receives would send the share somewhere else. That includes a wallet that
+    ///        has delegated to code (EIP-7702).
+    ///      - If the unwrap or the push fails anyway, the share is paid as the token, so no recipient can hold up
+    ///        a sweep.
+    function _payOut(address to, address token, uint256 amount) internal {
+        if (token == WETH9 && to.code.length == 0) {
+            try IWETH9(token).withdraw(amount) {
+                (bool sent,) = payable(to).call{value: amount, gas: 0}("");
+                if (sent) {
+                    emit PaidInEth(to, amount);
+                    return;
+                }
+                IWETH9(token).deposit{value: amount}();
+            } catch {}
+        }
+        IERC20(token).safeTransfer(to, amount);
     }
 
     /// @dev Push a quote-token fee slice to the staker leg.

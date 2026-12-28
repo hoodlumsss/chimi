@@ -245,8 +245,8 @@ contract ChimiLiveForkTest is Test {
             (address beneficiary,,,, uint16 backingBps) = locker.locks(pool.positionId);
             (, uint16 creatorBps) = locker.creatorSplits(pool.positionId);
             (, uint16 stakerBps) = locker.stakerSplits(pool.positionId);
-            uint256 creatorBefore = IERC20(weth).balanceOf(pool.creator);
-            uint256 platformBefore = IERC20(weth).balanceOf(beneficiary);
+            uint256 creatorBefore = _held(pool.creator);
+            uint256 platformBefore = _held(beneficiary);
 
             (uint256 a0, uint256 a1) = locker.collectFees(pool.positionId);
             uint256 wethFee = uint160(weth) < uint160(token) ? a0 : a1;
@@ -255,12 +255,18 @@ contract ChimiLiveForkTest is Test {
                 wethFee - creatorCut - (wethFee * stakerBps) / 10_000 - (wethFee * backingBps) / 10_000;
 
             if (pool.creator == beneficiary) {
-                assertEq(IERC20(weth).balanceOf(pool.creator) - creatorBefore, creatorCut + platformCut);
+                assertEq(_held(pool.creator) - creatorBefore, creatorCut + platformCut);
             } else {
-                assertEq(IERC20(weth).balanceOf(pool.creator) - creatorBefore, creatorCut);
-                assertEq(IERC20(weth).balanceOf(beneficiary) - platformBefore, platformCut);
+                assertEq(_held(pool.creator) - creatorBefore, creatorCut);
+                assertEq(_held(beneficiary) - platformBefore, platformCut);
             }
         }
+    }
+
+    /// @dev What a wallet holds in ETH and in wrapped ETH together. A locker pays a creator's and the platform's share
+    ///      as wrapped ETH, or, once it has been upgraded, as ETH to a plain wallet; the sum reads the same either way.
+    function _held(address who) internal view returns (uint256) {
+        return IERC20(weth).balanceOf(who) + who.balance;
     }
 
     /// @dev The sale the site sends: swap into the router, unwrap, pay ETH, all in one transaction. On the newest
@@ -322,13 +328,14 @@ contract ChimiLiveForkTest is Test {
         (address beneficiary,,,,) = d.locker.locks(pool.positionId);
         (, uint16 creatorBps) = d.locker.creatorSplits(pool.positionId);
         (, uint16 stakerBps) = d.locker.stakerSplits(pool.positionId);
-        uint256 platformBefore = IERC20(weth).balanceOf(beneficiary);
+        uint256 creatorBefore = _held(creator);
+        uint256 platformBefore = _held(beneficiary);
         d.locker.collectFees(pool.positionId);
         // the pool's fee on the 0.01 first buy and the 0.1 buy, shared as stamped on the lock
         uint256 wethFee = (0.11 ether * uint256(d.fee)) / 1e6;
         uint256 toCreator = (wethFee * creatorBps) / 10_000;
         uint256 toPlatform = wethFee - toCreator - (wethFee * stakerBps) / 10_000;
-        assertApproxEqAbs(IERC20(weth).balanceOf(creator), toCreator, 10);
-        assertApproxEqAbs(IERC20(weth).balanceOf(beneficiary) - platformBefore, toPlatform, 10);
+        assertApproxEqAbs(_held(creator) - creatorBefore, toCreator, 10);
+        assertApproxEqAbs(_held(beneficiary) - platformBefore, toPlatform, 10);
     }
 }

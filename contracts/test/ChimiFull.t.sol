@@ -16,6 +16,7 @@ import {InstantErc20QuoteFactoryProxyInit} from "../src/InstantErc20QuoteFactory
 import {MonLock} from "../src/MonLock.sol";
 import {MonLockProxyInit} from "../src/MonLockProxyInit.sol";
 import {PriceMath} from "../src/PriceMath.sol";
+import {EthPaid} from "./EthPaid.sol";
 
 interface IV3Factory {
     function createPool(address tokenA, address tokenB, uint24 fee) external returns (address pool);
@@ -134,7 +135,7 @@ contract AnyCreatorSource {
 ///         locker, exercised together. Two full stacks are deployed so both currency orders run:
 ///         `lo` has WETH at a low address, so every launch token is currency1 (the order both coins
 ///         on GIWA Sepolia have); `hi` has WETH at a high address, so the token is currency0.
-contract ChimiFullTest is Test {
+contract ChimiFullTest is Test, EthPaid {
     address internal constant WETH_LOW = address(0x1000);
     address internal constant WETH_HIGH = 0xFFFFFfFfFffffFFfFFffFFFffFfFffFfFFFffFF0;
     address internal constant DEAD = 0x000000000000000000000000000000000000dEaD;
@@ -492,6 +493,7 @@ contract ChimiFullTest is Test {
         _sell(s, token, trader, bought);
 
         // Anyone can trigger the sweep. The money still goes where the lock says.
+        _mark(creator, platform);
         vm.prank(stranger);
         (uint256 a0, uint256 a1) = s.locker.collectFees(pool.positionId);
         (uint256 wethFee, uint256 tokenFee) = s.tokenIs0 ? (a1, a0) : (a0, a1);
@@ -500,13 +502,16 @@ contract ChimiFullTest is Test {
         assertApproxEqAbs(tokenFee, bought / 100, 1e6, "1% of the sell");
 
         uint256 creatorCut = (wethFee * 7000) / 10_000;
-        assertEq(weth.balanceOf(creator), creatorCut, "creator gets 70%");
-        assertEq(weth.balanceOf(platform), wethFee - creatorCut, "platform gets the rest");
+        assertEq(_ethPaid(creator), creatorCut, "creator gets 70%, as ETH");
+        assertEq(_ethPaid(platform), wethFee - creatorCut, "platform gets the rest, as ETH");
+        assertEq(weth.balanceOf(creator), 0, "none of it is left wrapped");
+        assertEq(weth.balanceOf(platform), 0);
         assertEq(weth.balanceOf(staking), 0);
         assertEq(staking.balance, 0);
         assertEq(weth.balanceOf(stranger), 0);
         assertEq(IERC20(token).balanceOf(DEAD), tokenFee, "launch-token fees burn");
         assertEq(weth.balanceOf(address(s.locker)), 0);
+        assertEq(address(s.locker).balance, 0);
         assertEq(IERC20(token).balanceOf(address(s.locker)), 0);
 
         // Fees only. The position keeps all of its liquidity.
@@ -517,7 +522,7 @@ contract ChimiFullTest is Test {
         (a0, a1) = s.locker.collectFees(pool.positionId);
         assertEq(a0, 0);
         assertEq(a1, 0);
-        assertEq(weth.balanceOf(creator), creatorCut);
+        assertEq(_ethPaid(creator), creatorCut);
     }
 
     function test_fees_batch_sweep() public {
@@ -529,12 +534,13 @@ contract ChimiFullTest is Test {
         uint256[] memory ids = new uint256[](2);
         ids[0] = a.positionId;
         ids[1] = b.positionId;
+        _mark(creator, stranger);
+        _mark(platform);
         lo.locker.collectFeesBatch(ids);
 
-        IERC20 weth = IERC20(lo.a.weth);
-        assertApproxEqAbs(weth.balanceOf(creator), 0.007 ether, 10);
-        assertApproxEqAbs(weth.balanceOf(stranger), 0.014 ether, 10);
-        assertApproxEqAbs(weth.balanceOf(platform), 0.009 ether, 10);
+        assertApproxEqAbs(_ethPaid(creator), 0.007 ether, 10);
+        assertApproxEqAbs(_ethPaid(stranger), 0.014 ether, 10);
+        assertApproxEqAbs(_ethPaid(platform), 0.009 ether, 10);
     }
 
     function test_fee_share_follows_the_bps_source_for_new_launches_only() public {
@@ -694,8 +700,10 @@ contract ChimiFullTest is Test {
         assertEq(wallet, stranger);
 
         _buy(lo, token, trader, 1 ether);
+        _mark(creator, stranger);
         lo.locker.collectFees(pool.positionId);
-        assertApproxEqAbs(IERC20(lo.a.weth).balanceOf(stranger), 0.007 ether, 10);
+        assertApproxEqAbs(_ethPaid(stranger), 0.007 ether, 10);
+        assertEq(_ethPaid(creator), 0);
         assertEq(IERC20(lo.a.weth).balanceOf(creator), 0);
     }
 
@@ -850,9 +858,11 @@ contract ChimiFullTest is Test {
         lo.locker.syncCreatorSplit(pool.positionId);
 
         _buy(lo, token, trader, 1 ether);
+        _mark(creator, stranger);
         lo.locker.collectFees(pool.positionId);
+        assertEq(_ethPaid(creator), 0);
         assertEq(IERC20(lo.a.weth).balanceOf(creator), 0);
-        assertApproxEqAbs(IERC20(lo.a.weth).balanceOf(stranger), 0.007 ether, 10);
+        assertApproxEqAbs(_ethPaid(stranger), 0.007 ether, 10);
     }
 
     /// @dev v3 lets anyone open a pool for an address that has no token yet. Opened inside the

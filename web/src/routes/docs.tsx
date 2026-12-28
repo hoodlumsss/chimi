@@ -386,10 +386,18 @@ function Docs() {
                   Fees build up in the locked position until it is swept. Anyone can sweep a coin's fees, and the money still goes to the wallets on its lock.
                   {flywheel || choice ? " Every coin's fees are swept once a day automatically, so they arrive without anyone claiming." : ""}
                 </>,
-                <>
-                  The creator sees a card on the coin's page with what is waiting and a Claim button. The fees arrive as wrapped ETH, so claiming is two
-                  confirmations: the sweep, then turning it into ETH.
-                </>,
+                deployment?.ethPayouts ? (
+                  <>
+                    The creator sees a card on the coin's page with what is waiting and a Claim button. Fees arrive as ETH, whether a claim or the daily
+                    sweep sends them. A wallet that is a smart contract gets wrapped ETH instead, and a claim from it takes a second confirmation to turn
+                    that into ETH.
+                  </>
+                ) : (
+                  <>
+                    The creator sees a card on the coin's page with what is waiting and a Claim button. The fees arrive as wrapped ETH, so claiming is
+                    two confirmations: the sweep, then turning it into ETH.
+                  </>
+                ),
               ]}
             />
           </Section>

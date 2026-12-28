@@ -32,6 +32,9 @@
     "address": "0xb8032A5BDD383aEbB87e03a73f36Bd9db7BD2852",
     "block": 44147614
   },
+  "ethPayouts": {
+    "block": 45143928
+  },
   "tips": {
     "address": "0x5C3bec28e876bC41a36f5fb2CEB4bf18703E0bAC",
     "block": 41794146

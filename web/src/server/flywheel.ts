@@ -4,9 +4,10 @@
  * burns (2, 2b) go a little at a time, on every run. The rest happens once a KST day, on the first run at 00:10; a step
  * that fails is tried again on the next run. In order, each step on its own so one failing doesn't stop the next:
  *
- * 1. Sweep the fees of every coin. Each lock pays the wallets written on it: on the 2% DEX the creator (WETH), the
+ * 1. Sweep the fees of every coin. Each lock pays the wallets written on it: on the 2% DEX the creator, the
  *    platform, the CHIMI burn (ETH) and, for a coin that burns itself, its own burner (WETH); on the first DEX, the
- *    creator's 70% and the platform's 30%.
+ *    creator's 70% and the platform's 30%. The creator and the platform get ETH when their wallet is a plain one and
+ *    the lockers have `ethPayouts`, and WETH otherwise.
  * 1b. For every coin with holder rewards (contracts/src/ChimiHolderRewards.sol), pass on what its CoinRewards got from
  *    the sweep: the holders' part into the coin as ETH (they claim it on the coin's page), and, for a coin that also
  *    burns itself, the burn's part to its burner, which step 2b then spends. Fullest first, at most MAX_SHARES a run; what

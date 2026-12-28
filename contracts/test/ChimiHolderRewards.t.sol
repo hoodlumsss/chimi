@@ -17,6 +17,7 @@ import {ChimiPadV3} from "../src/ChimiPadV3.sol";
 import {ChimiPadV4} from "../src/ChimiPadV4.sol";
 import {InstantErc20QuoteFactoryProxyInit} from "../src/InstantErc20QuoteFactoryProxyInit.sol";
 import {MonLock} from "../src/MonLock.sol";
+import {EthPaid} from "./EthPaid.sol";
 
 interface IRouterHR {
     struct ExactInputSingleParams {
@@ -35,7 +36,7 @@ interface IRouterHR {
 /// @notice "Rewards to holders": ChimiPadV4.launch / launchLocked, ChimiCoin's rewards and ChimiHolderRewards'
 ///         CoinRewards, on a stack built the mainnet way (script/ChimiMainnet.sol), plus the upgrade the live GIWA
 ///         Sepolia pad gets from V3 (script/ChimiHolderRewardsUpgrade.sol).
-contract ChimiHolderRewardsTest is Test {
+contract ChimiHolderRewardsTest is Test, EthPaid {
     address internal constant WETH = 0x4200000000000000000000000000000000000006;
     address internal constant DEAD = 0x000000000000000000000000000000000000dEaD;
     uint24 internal constant FEE = 20_000;
@@ -106,6 +107,7 @@ contract ChimiHolderRewardsTest is Test {
     /// @dev Sweeps the coin's fees out of its position. Returns the ETH side.
     function _sweep(address token) internal returns (uint256 wethFee) {
         uint256 positionId = pad.getPool(token).positionId;
+        _mark(creator, platform);
         vm.prank(stranger);
         (uint256 a0, uint256 a1) = locker.collectFees(positionId);
         wethFee = token < WETH ? a1 : a0;
@@ -147,9 +149,10 @@ contract ChimiHolderRewardsTest is Test {
         IERC20 weth = IERC20(WETH);
         uint256 leg = (wethFee * 2_000) / 10_000;
         assertEq(weth.balanceOf(rewards), leg, "20% waits in the coin's rewards");
-        assertEq(weth.balanceOf(creator), (wethFee * 6_000) / 10_000, "creator 60%");
+        assertEq(_ethPaid(creator), (wethFee * 6_000) / 10_000, "creator 60%, as ETH");
         assertEq(address(burner).balance, (wethFee * 500) / 10_000, "CHIMI burn 5%");
-        assertApproxEqAbs(weth.balanceOf(platform), (wethFee * 1_500) / 10_000, 3, "platform 15%");
+        assertApproxEqAbs(_ethPaid(platform), (wethFee * 1_500) / 10_000, 3, "platform 15%, as ETH");
+        assertEq(weth.balanceOf(creator) + weth.balanceOf(platform), 0, "none of it is left wrapped");
 
         vm.prank(stranger);
         (uint256 toHolders, uint256 toBurner) = CoinRewards(payable(rewards)).share();
@@ -189,7 +192,8 @@ contract ChimiHolderRewardsTest is Test {
         (uint256 toHolders, uint256 toBurner) = CoinRewards(payable(rewards)).share();
         assertEq(toBurner, 0);
         assertEq(toHolders, (wethFee * 1_000) / 10_000, "all 10% to holders");
-        assertEq(IERC20(WETH).balanceOf(creator), (wethFee * 7_000) / 10_000);
+        assertEq(_ethPaid(creator), (wethFee * 7_000) / 10_000);
+        assertEq(IERC20(WETH).balanceOf(creator), 0);
     }
 
     function test_burn_alone_is_v3s_70_10_5_15_with_a_plain_coin() public {

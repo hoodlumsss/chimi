@@ -7,7 +7,8 @@ import type { Coin } from "@/lib/chimi/market";
  * Every coin's launch liquidity sits in its DEX's locker and earns the pool's fee (1% on the first DEX, 2% on the
  * second). The ETH side of what it earns is split between the coin's creator, the platform and, on the second DEX,
  * the CHIMI flywheel; the coin side is burned. Nothing is paid out until someone sweeps the position, which anyone may
- * do (the flywheel's keeper does it daily): the money goes to the wallets on the lock.
+ * do (the flywheel's keeper does it daily): the money goes to the wallets on the lock. A creator's share arrives as ETH
+ * when their wallet is a plain one and the deployment has `ethPayouts`, and as wrapped ETH otherwise (claim-rules.ts).
  */
 
 /** One launch position to sweep: the locker holding it and its id there. Ids repeat across DEXes, lockers don't. */
@@ -21,7 +22,7 @@ export type CreatorFees = {
   wallet: Address;
   /** The creator's share of the ETH side, in hundredths of a percent. */
   shareBps: number;
-  /** The creator's share of the ETH-side fees not yet swept, in wei. It arrives as wrapped ETH. */
+  /** The creator's share of the ETH-side fees not yet swept, in wei. */
   creator: bigint;
   /** All ETH-side fees not yet swept, in wei: the creator's share and the platform's. */
   eth: bigint;

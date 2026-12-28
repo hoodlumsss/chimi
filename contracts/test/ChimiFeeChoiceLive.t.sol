@@ -109,6 +109,12 @@ contract ChimiFeeChoiceLiveForkTest is Test {
         _;
     }
 
+    /// @dev What a wallet holds in ETH and in wrapped ETH together. A locker pays a creator's and the platform's share
+    ///      as wrapped ETH, or, once it has been upgraded, as ETH to a plain wallet; the sum reads the same either way.
+    function _held(address who) internal view returns (uint256) {
+        return IERC20(weth).balanceOf(who) + who.balance;
+    }
+
     function _implementation() internal view returns (address) {
         return address(
             uint160(uint256(vm.load(address(pad), bytes32(uint256(keccak256("eip1967.proxy.implementation")) - 1))))
@@ -199,8 +205,8 @@ contract ChimiFeeChoiceLiveForkTest is Test {
         address coinBurner = burner.burnerOf(token);
         assertTrue(coinBurner != address(0));
 
-        uint256 creatorBefore = IERC20(weth).balanceOf(creator);
-        uint256 platformBefore = IERC20(weth).balanceOf(platform);
+        uint256 creatorBefore = _held(creator);
+        uint256 platformBefore = _held(platform);
         uint256 burnerBefore = address(burner).balance;
         uint256 ownBefore = IERC20(weth).balanceOf(coinBurner);
         uint256 wethFee = _trade(token, pool.positionId);
@@ -208,8 +214,8 @@ contract ChimiFeeChoiceLiveForkTest is Test {
 
         uint256 own = IERC20(weth).balanceOf(coinBurner) - ownBefore;
         uint256 toChimi = address(burner).balance - burnerBefore;
-        uint256 toCreator = IERC20(weth).balanceOf(creator) - creatorBefore;
-        uint256 toPlatform = IERC20(weth).balanceOf(platform) - platformBefore;
+        uint256 toCreator = _held(creator) - creatorBefore;
+        uint256 toPlatform = _held(platform) - platformBefore;
         assertEq(own, (wethFee * 1_000) / 10_000, "10% own burn");
         assertEq(toChimi, (wethFee * 500) / 10_000, "5% CHIMI burn");
         assertEq(toCreator, (wethFee * 7_000) / 10_000, "70% creator");
@@ -239,13 +245,13 @@ contract ChimiFeeChoiceLiveForkTest is Test {
         uint256 positionId = pad.getPool(token).positionId;
         assertEq(burner.burnerOf(token), address(0));
 
-        uint256 creatorBefore = IERC20(weth).balanceOf(creator);
-        uint256 platformBefore = IERC20(weth).balanceOf(platform);
+        uint256 creatorBefore = _held(creator);
+        uint256 platformBefore = _held(platform);
         uint256 burnerBefore = address(burner).balance;
         uint256 wethFee = _trade(token, positionId);
         uint256 toChimi = address(burner).balance - burnerBefore;
-        uint256 toCreator = IERC20(weth).balanceOf(creator) - creatorBefore;
-        uint256 toPlatform = IERC20(weth).balanceOf(platform) - platformBefore;
+        uint256 toCreator = _held(creator) - creatorBefore;
+        uint256 toPlatform = _held(platform) - platformBefore;
         assertEq(toChimi, (wethFee * 500) / 10_000, "5% CHIMI burn");
         assertEq(toCreator, (wethFee * 8_000) / 10_000, "80% creator");
         assertEq(toPlatform, wethFee - toChimi - toCreator, "15% platform");

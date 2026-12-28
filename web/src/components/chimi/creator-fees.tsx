@@ -51,8 +51,9 @@ export function useCreatorFees(coins: Coin[], on: boolean, bump = 0) {
 }
 
 /**
- * Sweeps the positions, then offers to turn what arrived into ETH. The sweep pays wrapped ETH, so a claim
- * is two confirmations; turning down the second leaves the wrapped ETH in the wallet.
+ * Sweeps the positions. What reaches a plain wallet as ETH is done in that one confirmation. What arrives as wrapped
+ * ETH (a wallet that is a contract, or a locker from before it paid ETH) is offered a second confirmation that turns
+ * it into ETH; turning that down leaves the wrapped ETH in the wallet.
  */
 function useClaim(onDone: () => void) {
   const { claimFees, unwrap } = useChimi();
@@ -65,17 +66,23 @@ function useClaim(onDone: () => void) {
       setBusy(true);
       setKind("");
       setNote("Confirm the claim in your wallet.");
-      const { hash, received } = await claimFees(positions);
-      if (received === 0n) {
+      const { hash, eth, wrapped } = await claimFees(positions);
+      if (eth === 0n && wrapped === 0n) {
         setKind("good");
         setNote("Fees sent.");
         toast({ kind: "good", title: "Fees sent to the wallets on the lock", href: `${explorer}/tx/${hash}` });
         return;
       }
-      const amount = `${amountText(received, 6)} ETH`;
+      const amount = `${amountText(eth + wrapped, 6)} ETH`;
+      if (wrapped === 0n) {
+        setKind("good");
+        setNote(`Claimed ${amount}.`);
+        toast({ kind: "good", title: `Claimed ${amount}`, body: "It is in your wallet as ETH.", href: `${explorer}/tx/${hash}` });
+        return;
+      }
       try {
         setNote("Claimed. Now confirm turning it into ETH.");
-        const unwrapped = await unwrap(received);
+        const unwrapped = await unwrap(wrapped);
         setKind("good");
         setNote(`Claimed ${amount}.`);
         toast({ kind: "good", title: `Claimed ${amount}`, body: "It is in your wallet as ETH.", href: `${explorer}/tx/${unwrapped}` });
@@ -109,7 +116,7 @@ function useClaim(onDone: () => void) {
 
 /** On a coin's page, for its creator: what the launch liquidity has earned them, and a button to take it. */
 export function CreatorFeesCard({ coin, bump = 0 }: { coin: Coin; bump?: number }) {
-  const { account } = useChimi();
+  const { account, deployment } = useChimi();
   const ethUsd = useEthUsd();
   const [again, setAgain] = useState(0);
   const isCreator = same(account, coin.creator);
@@ -150,7 +157,7 @@ export function CreatorFeesCard({ coin, bump = 0 }: { coin: Coin; bump?: number 
       <p className="mt-2 text-xs leading-relaxed text-faint">
         {mine && !paidHere
           ? `This coin pays its creator fees to ${shortAddr(mine.wallet)}, the wallet chosen at launch.`
-          : `Every trade pays the pool ${feeLabel(coin.fee)}. You earn a share of the part paid in ETH on the locked launch liquidity; the part paid in the coin is burned when you claim. A claim is two confirmations: the claim, then turning it into ETH.`}
+          : `Every trade pays the pool ${feeLabel(coin.fee)}. You earn a share of the part paid in ETH on the locked launch liquidity; the part paid in the coin is burned when you claim. ${deployment?.ethPayouts ? "It arrives in your wallet as ETH." : "A claim is two confirmations: the claim, then turning it into ETH."}`}
       </p>
     </section>
   );

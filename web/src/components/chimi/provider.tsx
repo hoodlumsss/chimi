@@ -35,6 +35,7 @@ import { CHIMI_TAG, DEPOSIT_L2_GAS, checkOwnerOnGiwa } from "@/lib/chimi/bridge-
 import { forgetPass } from "@/lib/chimi/comments";
 import { claimSettled, claimTestMoney, requestDeposit, requestWithdraw } from "@/lib/chimi/earn";
 import type { Tranche } from "@/lib/chimi/earn-rules";
+import { claimedBy, type Claimed } from "@/lib/chimi/claim-rules";
 import type { LockedPosition } from "@/lib/chimi/fees";
 import { ethText } from "@/lib/chimi/format";
 import { NETWORK } from "@/lib/chimi/network";
@@ -91,9 +92,10 @@ type ChimiContext = {
   unwrap: (amount?: bigint) => Promise<string>;
   /**
    * Sweeps the pool fees of these launch positions, one transaction per locker. Anyone can send it; each
-   * creator's share goes to the wallet stamped on the lock, as wrapped ETH. Answers with what this wallet received.
+   * creator's share goes to the wallet stamped on the lock. Answers with what this wallet received: as ETH, and as
+   * wrapped ETH that is still to be unwrapped.
    */
-  claimFees: (positions: LockedPosition[]) => Promise<{ hash: string; received: bigint }>;
+  claimFees: (positions: LockedPosition[]) => Promise<{ hash: string } & Claimed>;
   /** Sends the creator what has unlocked so far in their first-buy lock `id`. Answers with what was sent. */
   claimLock: (id: bigint) => Promise<{ hash: string; amount: bigint }>;
   /** Pays this wallet its holder rewards from a coin launched with them (ChimiCoin.claimRewards). Answers with what was paid. */
@@ -143,7 +145,6 @@ const moveToGiwa = (eth: EIP1193Provider) =>
     ...(NETWORK.explorer.url ? { blockExplorerUrls: [NETWORK.explorer.url] } : {}),
   });
 
-const transferAbi = parseAbi(["event Transfer(address indexed from, address indexed to, uint256 value)"]);
 
 export function ChimiProvider({ children }: { children: ReactNode }) {
   const [deployment, setDeployment] = useState<Deployment | null>(null);
@@ -535,7 +536,8 @@ export function ChimiProvider({ children }: { children: ReactNode }) {
       const byLocker = new Map<Address, bigint[]>();
       for (const p of positions) byLocker.set(p.locker, [...(byLocker.get(p.locker) ?? []), p.positionId]);
       let last: `0x${string}` | undefined;
-      let received = 0n;
+      let eth = 0n;
+      let wrapped = 0n;
       for (const [locker, ids] of byLocker) {
         const hash =
           ids.length === 1
@@ -544,11 +546,11 @@ export function ChimiProvider({ children }: { children: ReactNode }) {
         const receipt = await landed(hash, "The claim didn’t go through.");
         last = receipt.transactionHash;
         // What came in is in the receipt itself, so nothing has to be read after the claim has gone through.
-        for (const { address, args } of parseEventLogs({ abi: transferAbi, logs: receipt.logs })) {
-          if (address.toLowerCase() === deployment.weth.toLowerCase() && args.to === who) received += args.value;
-        }
+        const got = claimedBy(receipt.logs, who, deployment.weth, [locker]);
+        eth += got.eth;
+        wrapped += got.wrapped;
       }
-      return { hash: last!, received };
+      return { hash: last!, eth, wrapped };
     },
     [deployment],
   );

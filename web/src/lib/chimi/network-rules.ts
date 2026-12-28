@@ -46,9 +46,9 @@ export type Network = {
 
 /**
  * A partner's vault the Earn page offers: Mulle's, in two parts (tranches) that share one pool of assets. People deposit
- * through Chimi's own wrapped share token for each part, which Mulle deploys once it has registered Chimi as a partner:
- * that is what counts a deposit as Chimi's. Until both `token`s are set the page shows the vault but takes no deposits,
- * and nothing links to it (docs/EARN.md).
+ * through Chimi's own wrapped share token for each part, which Mulle deployed when it registered Chimi as a partner:
+ * that is what counts a deposit as Chimi's. Without both `token`s the page shows the vault but takes no deposits, and
+ * nothing links to it (docs/EARN.md).
  */
 export type EarnVault = {
   provider: { name: string; url: string; docs: string };
@@ -117,8 +117,8 @@ export const GIWA_SEPOLIA: Network = {
     dojang: "GIWA testnet",
     asset: { address: "0xC7aA29e2FcB71c6396650F8Cc76dDA20714A5814", symbol: "USDC", decimals: 6, faucet: "0x4c7D25d35cC3ae1B5e654a049919Af3ADc36b06E" },
     tranches: [
-      { key: "senior", name: "Senior", vault: "0xDdC5d0983D8fc687Ed3A4cf4e0E95410c0A48476", fixedRate: 8 },
-      { key: "junior", name: "Junior", vault: "0x1BB6a1239a0Dd2711C7030774A9e482a659556F4" },
+      { key: "senior", name: "Senior", vault: "0xDdC5d0983D8fc687Ed3A4cf4e0E95410c0A48476", token: "0x5D5e05b1fE0D5FA11E4C6Adf51C2B28478F213A1", fixedRate: 8 },
+      { key: "junior", name: "Junior", vault: "0x1BB6a1239a0Dd2711C7030774A9e482a659556F4", token: "0xF63386506cB3bed68959BfEf58460b5E328101aD" },
     ],
   },
 };

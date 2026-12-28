@@ -15,7 +15,7 @@ import { approveExactly, landed } from "@/lib/chimi/tx";
 
 export const EARN = NETWORK.earn;
 
-/** Stand-in tokens for trying the page on a local fork before Chimi has its own: "0xSenior,0xJunior" (docs/EARN.md). */
+/** Stand-in tokens for trying the page on a local fork: "0xSenior,0xJunior" (docs/EARN.md). */
 const STAND_INS = ((import.meta.env.VITE_EARN_TOKENS as string | undefined) ?? "").split(",").map((t) => t.trim());
 
 export const TRANCHES: EarnTranche[] = (EARN?.tranches ?? []).map((t, i) => ({ ...t, token: (STAND_INS[i] as Address) || t.token }));

@@ -4,20 +4,18 @@
 
 The vault has two parts. **Senior** is paid a fixed rate first. **Junior** gets what is left and takes every loss first.
 
-## Switching it on
+## Chimi's share tokens
 
-The page is closed until Mulle has made Chimi's own share tokens. Until then `/earn` shows the vault's live numbers with deposits off, and nothing on the site links to it.
+People deposit through Chimi's own share tokens, one for each part. Mulle made them, and they are what counts a deposit as Chimi's. They are listed in `web/src/lib/chimi/network-rules.ts`, under GIWA Sepolia's `earn`:
 
-When Mulle sends the two token addresses, add them in `web/src/lib/chimi/network-rules.ts`, under GIWA Sepolia's `earn`:
+| Part | Token | Address |
+| --- | --- | --- |
+| Senior | cMBS | `0x5D5e05b1fE0D5FA11E4C6Adf51C2B28478F213A1` |
+| Junior | cMBJ | `0xF63386506cB3bed68959BfEf58460b5E328101aD` |
 
-```ts
-tranches: [
-  { key: "senior", …, token: "0x…" },
-  { key: "junior", …, token: "0x…" },
-],
-```
+Having both opens deposits and adds the Earn tab under DEX, the footer link, the search entry and the docs section. To close the page again, take both `token`s out: `/earn` then shows the vault's live numbers with deposits off, and nothing links to it. With only one it stays closed, and a test fails.
 
-That opens deposits and adds the Earn tab under DEX, the footer link, the search entry and the docs section. Both are needed: with only one, the page stays closed, and a test fails.
+People who already have money in the vault can't withdraw from a closed page, so don't close it while anyone holds these shares.
 
 Before any deposit, withdrawal or claim, the page asks the token which vault it belongs to. If it isn't the one listed next to it, the page stays closed, so a swapped or mistyped address can't take money.
 
@@ -48,9 +46,9 @@ anvil --fork-url https://sepolia-rpc.giwa.io --port 8660 --chain-id 91342 --auto
 ```
 
 ```bash
-cd web && VITE_GIWA_RPC=http://127.0.0.1:8660 VITE_EARN_TOKENS=0xSenior,0xJunior npm run dev
+cd web && VITE_GIWA_RPC=http://127.0.0.1:8660 npm run dev
 ```
 
-`VITE_EARN_TOKENS` stands in for the two addresses, so any partner's tokens for the same vault will do. Settlement is done by Mulle, so on a copy it has to be imitated by marking the request filled in the Manager's storage.
+`VITE_EARN_TOKENS` is optional: `0xSenior,0xJunior` stands in for the two addresses, so any partner's tokens for the same vault will do. Settlement is done by Mulle, so on a copy it has to be imitated by marking the request filled in the Manager's storage.
 
 GIWA's public node searches at most 10,000 blocks for events in one call and turns calls away when they arrive in a burst; the page looks for the last settlement in steps and retries a failed read within seconds.

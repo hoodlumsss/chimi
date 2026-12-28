@@ -145,4 +145,7 @@ test("the vault on GIWA Sepolia: Senior then Junior, in the order of Mulle's own
   for (const a of [e.manager, e.gate, e.asset.address, e.asset.faucet!, ...e.tranches.flatMap((t) => (t.token ? [t.vault, t.token] : [t.vault]))]) assert.match(a, /^0x[0-9a-fA-F]{40}$/);
   // Both parts open together or not at all, so nobody is offered half a vault.
   assert.ok(e.tranches.every((t) => !!t.token) || e.tranches.every((t) => !t.token));
+  // Senior's money must not land in Junior: no address is listed twice.
+  const all = e.tranches.flatMap((t) => (t.token ? [t.vault, t.token] : [t.vault])).map((a) => a.toLowerCase());
+  assert.equal(new Set(all).size, all.length);
 });

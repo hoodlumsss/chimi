@@ -2377,7 +2377,7 @@ li.lead-row:last-child {
 }
 
 /*
- * The tabs inside a section the side rail shows as one (section-tabs.tsx): DEX holds Swap and Locks, Houses holds
+ * The tabs inside a section the side rail shows as one (section-tabs.tsx): DEX holds Swap, Liquidity, Locks and Earn, Houses holds
  * Points. The section's name, then its pages as the app's pill switch, the open one filled in.
  */
 .section-tabs {
@@ -6379,5 +6379,197 @@ html[data-intro="play"] .intro {
 @media (prefers-reduced-motion: reduce) {
   .pond-ripple {
     display: none;
+  }
+}
+
+/* Earn (routes/earn.tsx): the roof and hall that explain the two parts, the cards that pick one, and what's waiting. */
+.earn-house {
+  width: min(300px, 38vw);
+  height: auto;
+  flex-shrink: 0;
+  overflow: visible;
+}
+.earn-house text {
+  font-size: 15px;
+  font-weight: 600;
+  fill: var(--color-muted);
+  transition: fill 0.3s;
+}
+.earn-house path {
+  fill: color-mix(in srgb, var(--color-raise) 82%, transparent);
+  stroke: var(--color-edge);
+  stroke-width: 1.4;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+  transition:
+    fill 0.3s,
+    stroke 0.3s;
+}
+.earn-house .earn-tiles path,
+.earn-house .earn-posts {
+  fill: none;
+}
+.earn-house .earn-tiles path {
+  opacity: 0.4;
+}
+.earn-house[data-part="junior"] .earn-roof path,
+.earn-house[data-part="senior"] .earn-hall path {
+  stroke: var(--color-gold);
+}
+.earn-house[data-part="junior"] .earn-roof > path,
+.earn-house[data-part="senior"] .earn-hall > path:first-child {
+  fill: color-mix(in srgb, var(--color-gold) 13%, var(--color-chip));
+}
+.earn-house[data-part="junior"] .earn-roof text,
+.earn-house[data-part="senior"] .earn-hall text {
+  fill: var(--color-fg);
+}
+.earn-rain line {
+  stroke: var(--color-indigo);
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  opacity: 0;
+  animation: earn-rain 1.6s linear infinite;
+}
+@keyframes earn-rain {
+  0% {
+    opacity: 0;
+    transform: translate(4px, -14px);
+  }
+  30% {
+    opacity: 0.65;
+  }
+  80% {
+    opacity: 0.5;
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-3px, 16px);
+  }
+}
+.earn-part {
+  /* A column from the top: a button centres what's in it, so the shorter card's text would sit lower. */
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  width: 100%;
+  border-radius: 1.5rem;
+  border: 1px solid var(--color-line);
+  background: color-mix(in srgb, var(--color-chip) 90%, transparent);
+  padding: 1.15rem 1.25rem 1rem;
+  text-align: left;
+  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(14px);
+  transition:
+    border-color 0.2s,
+    background-color 0.2s;
+}
+.earn-part:hover {
+  border-color: var(--color-edge);
+}
+.earn-part[aria-checked="true"] {
+  border-color: color-mix(in srgb, var(--color-gold) 70%, transparent);
+  background: color-mix(in srgb, var(--color-gold) 6%, var(--color-chip));
+}
+.earn-tick {
+  display: grid;
+  width: 20px;
+  height: 20px;
+  place-items: center;
+  border-radius: 9999px;
+  border: 1.5px solid var(--color-edge);
+  color: var(--color-bg);
+}
+.earn-part[aria-checked="true"] .earn-tick {
+  border-color: var(--color-gold);
+  background: var(--color-gold);
+}
+.earn-usdc {
+  display: inline-grid;
+  flex-shrink: 0;
+  place-items: center;
+  border-radius: 9999px;
+  background: #2b5fb8;
+  color: #fff;
+  font-weight: 700;
+  line-height: 1;
+  box-shadow: inset 0 0 0 1.5px rgba(255, 255, 255, 0.28);
+}
+.earn-dot {
+  flex-shrink: 0;
+  width: 8px;
+  height: 8px;
+  border-radius: 9999px;
+  background: var(--color-ok);
+}
+.earn-dot-wait {
+  background: var(--color-gold);
+  animation: earn-wait 1.8s ease-in-out infinite;
+}
+@keyframes earn-wait {
+  50% {
+    opacity: 0.35;
+  }
+}
+.earn-ready {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  margin-bottom: 0.75rem;
+  border-radius: 0.9rem;
+  border: 1px solid color-mix(in srgb, var(--color-ok) 35%, transparent);
+  background: color-mix(in srgb, var(--color-ok) 9%, transparent);
+  padding: 0.75rem 1rem;
+  font-size: 14px;
+  font-weight: 500;
+}
+@media (min-width: 1024px) {
+  .earn-ready {
+    display: none;
+  }
+}
+.earn-steps {
+  display: grid;
+  gap: 0.7rem;
+  counter-reset: earn;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--color-muted);
+}
+.earn-steps li {
+  position: relative;
+  padding-left: 1.9rem;
+  counter-increment: earn;
+}
+.earn-steps li::before {
+  content: counter(earn);
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: grid;
+  width: 20px;
+  height: 20px;
+  place-items: center;
+  border-radius: 9999px;
+  border: 1px solid var(--color-edge);
+  font-size: 11px;
+  color: var(--color-gold);
+}
+.earn-steps b {
+  font-weight: 600;
+  color: var(--color-fg);
+}
+@media (max-width: 639px) {
+  .earn-house {
+    display: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .earn-rain line {
+    animation: none;
+    opacity: 0.5;
+  }
+  .earn-dot-wait {
+    animation: none;
   }
 }

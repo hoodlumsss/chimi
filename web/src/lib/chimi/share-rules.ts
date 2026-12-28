@@ -15,7 +15,7 @@ export const CARD_VERSION = 1;
 export const CARD_W = 1200;
 export const CARD_H = 630;
 
-export type PageKey = "home" | "clubhouse" | "launch" | "swap" | "bridge" | "pools" | "points" | "houses" | "locks" | "docs" | "mainnet";
+export type PageKey = "home" | "clubhouse" | "launch" | "swap" | "bridge" | "earn" | "pools" | "points" | "houses" | "locks" | "docs" | "mainnet";
 
 export type PageCard = {
   path: string;
@@ -67,6 +67,13 @@ export function pageCards(network: string, l1 = "Ethereum"): Record<PageKey, Pag
       headline: "Bridge ETH to GIWA",
       sub: "Through GIWA’s own bridge. No Chimi fee.",
     },
+    earn: {
+      path: "/earn",
+      title: "Earn · Chimi",
+      description: `Put USDC into Mulle’s bond vault on ${network}: Senior is paid a fixed rate first, Junior takes what’s left and any loss first.`,
+      headline: "Put your USDC to work",
+      sub: "Senior is paid first. Junior takes the rest, and losses first.",
+    },
     pools: {
       path: "/pools",
       title: "Liquidity · Chimi",
@@ -113,7 +120,7 @@ export function pageCards(network: string, l1 = "Ethereum"): Record<PageKey, Pag
 }
 
 export const isPageKey = (key: string): key is PageKey =>
-  ["home", "clubhouse", "launch", "swap", "bridge", "pools", "points", "houses", "locks", "docs", "mainnet"].includes(key);
+  ["home", "clubhouse", "launch", "swap", "bridge", "earn", "pools", "points", "houses", "locks", "docs", "mainnet"].includes(key);
 
 /** The picture for a page's card. */
 export const pageCardUrl = (key: PageKey) => `${SITE}/api/card/page/${key}?v=${CARD_VERSION}`;

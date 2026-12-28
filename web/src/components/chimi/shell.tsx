@@ -1,6 +1,7 @@
 import { Link, useLocation } from "@tanstack/react-router";
 import { useEffect, useMemo, useState, type ComponentType, type ReactNode } from "react";
 import { giwaChain } from "@/lib/chimi/chain";
+import { EARN_OPEN } from "@/lib/chimi/earn";
 import { useTicker } from "@/lib/chimi/feed";
 import { useBlockNumber, useEthUsd } from "@/lib/chimi/live";
 import { shortAddr } from "@/lib/chimi/market";
@@ -43,13 +44,13 @@ type NavItem = {
 
 const HOME: NavItem = { to: "/", label: "Board", icon: IconBoard, on: (p) => p === "/" || p === "/board" || p.startsWith("/coin/") };
 const CLUBHOUSE: NavItem = { to: "/clubhouse", label: "Clubhouse", icon: IconTraders, on: (p) => p === "/clubhouse" || p.startsWith("/u/") };
-// DEX holds Swap, Liquidity (the pools, and a pool's own page) and Locks, and Houses holds Points: each lights up for
+// DEX holds Swap, Liquidity (the pools, and a pool's own page), Locks and Earn, and Houses holds Points: each lights up for
 // any of its pages, which have tabs of their own to move between them (section-tabs.tsx).
 const SWAP: NavItem = {
   to: "/swap",
   label: "DEX",
   icon: IconSwap,
-  on: (p) => p === "/swap" || p === "/pools" || p.startsWith("/pool/") || p === "/locks",
+  on: (p) => p === "/swap" || p === "/pools" || p.startsWith("/pool/") || p === "/locks" || p === "/earn",
 };
 
 const NAV: NavItem[] = [
@@ -373,6 +374,11 @@ function Footer() {
         </div>
         <div className="grid content-start gap-2.5 text-sm">
           <p className="th uppercase">Earn</p>
+          {EARN_OPEN ? (
+            <Link to="/earn" className={link}>
+              Vaults
+            </Link>
+          ) : null}
           <Link to="/launch" className={link}>
             Launch a coin
           </Link>

@@ -29,6 +29,7 @@ const SCENES: Record<string, Scene> = {
   "/clubhouse": ROOF_SCENE,
   "/swap": scene("swap", "50% 0%", "74% 0%"),
   "/locks": scene("swap", "50% 0%", "74% 0%"),
+  "/earn": scene("swap", "50% 0%", "74% 0%"),
   "/bridge": scene("swap", "50% 0%", "74% 0%"),
   "/pools": scene("pools", "50% 0%", "84% 0%"),
   "/analytics": scene("analytics", "50% 0%", "88% 0%"),

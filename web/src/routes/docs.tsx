@@ -4,6 +4,7 @@ import { useTabTitle } from "@/lib/chimi/tab-title";
 import type { Address } from "viem";
 import bundledDeployment from "../../public/deployments.json";
 import { giwaChain, launchDex, type Deployment } from "@/lib/chimi/chain";
+import { EARN, EARN_OPEN } from "@/lib/chimi/earn";
 import { bpsLabel, hasFeeChoice, hasHolderRewards, splitFor, type FeeSplit } from "@/lib/chimi/fee-split";
 import { DOJANG_URL } from "@/lib/chimi/identity";
 import { feeLabel, shortAddr } from "@/lib/chimi/market";
@@ -41,12 +42,13 @@ const SECTIONS: [id: string, title: string][] = [
   ["social", "Following and posts"],
   ["dojang", "Dojang and up.id"],
   ["liquidity", "Liquidity"],
+  ["earn", "Earn"],
   ["contracts", "Contracts"],
   ["risks", "Risks"],
 ];
 
-/** The sections on this deployment's page: "Rewards to holders" only once the pad offers it. */
-const sectionsFor = (d: Deployment | null | undefined) => SECTIONS.filter(([id]) => id !== "holder-rewards" || (!!d && hasHolderRewards(d)));
+/** The sections on this deployment's page: "Rewards to holders" only once the pad offers it, "Earn" once it's open. */
+const sectionsFor = (d: Deployment | null | undefined) => SECTIONS.filter(([id]) => (id !== "holder-rewards" || (!!d && hasHolderRewards(d))) && (id !== "earn" || EARN_OPEN));
 
 function Docs() {
   // The deployment the app fetches at runtime, or until it has come (and on the server, so the page is sent whole) the
@@ -525,6 +527,35 @@ function Docs() {
               </Link>
             </P>
           </Section>
+
+          {EARN && EARN_OPEN ? (
+            <Section id="earn" title="Earn">
+              <P>
+                The{" "}
+                <Link to="/earn" className="docs-link">
+                  Earn
+                </Link>{" "}
+                page puts {EARN.asset.symbol} into {EARN.provider.name}’s {EARN.name} vault. {EARN.provider.name} runs the vault; Chimi never holds the money. The vault has two
+                parts. Senior is paid a fixed rate first and loses money only after Junior is wiped out. Junior gets what is left and takes every loss first. Neither
+                guarantees your money back.
+              </P>
+              <List
+                items={[
+                  <>A deposit is a request. The next settlement, about once an hour, prices it, and then you claim your shares on the same page.</>,
+                  <>A withdrawal works the same way and is usually ready at the second settlement. Requests can’t be cancelled.</>,
+                  <>
+                    A deposit made on {EARN.provider.name}’s own site shows up here too. If you claim it here, its shares come as Chimi’s, so withdraw them from here as well.
+                  </>,
+                  <>
+                    Only wallets with a {EARN.dojang} Dojang can use the vault, to deposit <b>and</b> to withdraw.
+                  </>,
+                  <>
+                    {EARN.provider.name} pays Chimi a share of its own fee on what people deposit here. Chimi adds no fee of its own.
+                  </>,
+                ]}
+              />
+            </Section>
+          ) : null}
 
           <Section id="contracts" title="Contracts">
             {deployment ? (

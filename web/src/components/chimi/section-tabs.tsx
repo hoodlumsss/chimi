@@ -1,12 +1,13 @@
 import { Link, useRouterState } from "@tanstack/react-router";
+import { EARN_OPEN } from "@/lib/chimi/earn";
 
 /*
- * The tabs inside a section of the site that the side rail shows as one: DEX (Swap, Liquidity and Locks) and Houses
+ * The tabs inside a section of the site that the side rail shows as one: DEX (Swap, Liquidity, Locks, and Earn once it takes deposits) and Houses
  * (Houses and Points). Each part keeps its own address, so links and shared cards to /pools, /locks or /points still
  * land where they did; the rail lights the section for any of them (shell.tsx), and these tabs move between them.
  */
 
-type Part = { to: "/swap" | "/pools" | "/locks" | "/houses" | "/points"; label: string; on: (path: string) => boolean };
+type Part = { to: "/swap" | "/pools" | "/locks" | "/earn" | "/houses" | "/points"; label: string; on: (path: string) => boolean };
 
 export const SECTIONS = {
   dex: {
@@ -15,6 +16,7 @@ export const SECTIONS = {
       { to: "/swap", label: "Swap", on: (p) => p === "/swap" },
       { to: "/pools", label: "Liquidity", on: (p) => p === "/pools" },
       { to: "/locks", label: "Locks", on: (p) => p === "/locks" },
+      ...(EARN_OPEN ? [{ to: "/earn", label: "Earn", on: (p) => p === "/earn" } satisfies Part] : []),
     ],
   },
   houses: {

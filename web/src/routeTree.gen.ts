@@ -15,6 +15,7 @@ import { Route as BoardRouteImport } from './routes/board'
 import { Route as BridgeRouteImport } from './routes/bridge'
 import { Route as ClubhouseRouteImport } from './routes/clubhouse'
 import { Route as DocsRouteImport } from './routes/docs'
+import { Route as EarnRouteImport } from './routes/earn'
 import { Route as LaunchRouteImport } from './routes/launch'
 import { Route as LocksRouteImport } from './routes/locks'
 import { Route as MainnetRouteImport } from './routes/mainnet'
@@ -75,6 +76,11 @@ const ClubhouseRoute = ClubhouseRouteImport.update({
 const DocsRoute = DocsRouteImport.update({
   id: '/docs',
   path: '/docs',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const EarnRoute = EarnRouteImport.update({
+  id: '/earn',
+  path: '/earn',
   getParentRoute: () => rootRouteImport,
 } as any)
 const LaunchRoute = LaunchRouteImport.update({
@@ -240,6 +246,7 @@ export interface FileRoutesByFullPath {
   '/bridge': typeof BridgeRoute
   '/clubhouse': typeof ClubhouseRoute
   '/docs': typeof DocsRoute
+  '/earn': typeof EarnRoute
   '/launch': typeof LaunchRoute
   '/locks': typeof LocksRoute
   '/mainnet': typeof MainnetRoute
@@ -279,6 +286,7 @@ export interface FileRoutesByTo {
   '/bridge': typeof BridgeRoute
   '/clubhouse': typeof ClubhouseRoute
   '/docs': typeof DocsRoute
+  '/earn': typeof EarnRoute
   '/launch': typeof LaunchRoute
   '/locks': typeof LocksRoute
   '/mainnet': typeof MainnetRoute
@@ -319,6 +327,7 @@ export interface FileRoutesById {
   '/bridge': typeof BridgeRoute
   '/clubhouse': typeof ClubhouseRoute
   '/docs': typeof DocsRoute
+  '/earn': typeof EarnRoute
   '/launch': typeof LaunchRoute
   '/locks': typeof LocksRoute
   '/mainnet': typeof MainnetRoute
@@ -360,6 +369,7 @@ export interface FileRouteTypes {
     | '/bridge'
     | '/clubhouse'
     | '/docs'
+    | '/earn'
     | '/launch'
     | '/locks'
     | '/mainnet'
@@ -399,6 +409,7 @@ export interface FileRouteTypes {
     | '/bridge'
     | '/clubhouse'
     | '/docs'
+    | '/earn'
     | '/launch'
     | '/locks'
     | '/mainnet'
@@ -438,6 +449,7 @@ export interface FileRouteTypes {
     | '/bridge'
     | '/clubhouse'
     | '/docs'
+    | '/earn'
     | '/launch'
     | '/locks'
     | '/mainnet'
@@ -478,6 +490,7 @@ export interface RootRouteChildren {
   BridgeRoute: typeof BridgeRoute
   ClubhouseRoute: typeof ClubhouseRoute
   DocsRoute: typeof DocsRoute
+  EarnRoute: typeof EarnRoute
   LaunchRoute: typeof LaunchRoute
   LocksRoute: typeof LocksRoute
   MainnetRoute: typeof MainnetRoute
@@ -553,6 +566,13 @@ declare module '@tanstack/react-router' {
       path: '/docs'
       fullPath: '/docs'
       preLoaderRoute: typeof DocsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/earn': {
+      id: '/earn'
+      path: '/earn'
+      fullPath: '/earn'
+      preLoaderRoute: typeof EarnRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/launch': {
@@ -782,6 +802,7 @@ const rootRouteChildren: RootRouteChildren = {
   BridgeRoute: BridgeRoute,
   ClubhouseRoute: ClubhouseRoute,
   DocsRoute: DocsRoute,
+  EarnRoute: EarnRoute,
   LaunchRoute: LaunchRoute,
   LocksRoute: LocksRoute,
   MainnetRoute: MainnetRoute,

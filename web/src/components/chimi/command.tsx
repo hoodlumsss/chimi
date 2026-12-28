@@ -1,12 +1,13 @@
 import { useNavigate } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { EARN_OPEN } from "@/lib/chimi/earn";
 import { compactUsd } from "@/lib/chimi/format";
 import { SUPPLY, useEthUsd } from "@/lib/chimi/live";
 import { shortAddr, wethPerToken } from "@/lib/chimi/market";
 import { useHouses } from "@/lib/chimi/rewards";
 import { useTokenImages } from "@/lib/chimi/token-image";
 import { HouseSeal } from "@/components/chimi/house-seal";
-import { IconBoard, IconBook, IconChart, IconHouse, IconLock, IconPlus, IconPoints, IconPools, IconSearch, IconSwap, IconTraders } from "@/components/chimi/icons";
+import { IconBoard, IconBook, IconChart, IconCoinTip, IconHouse, IconLock, IconPlus, IconPoints, IconPools, IconSearch, IconSwap, IconTraders } from "@/components/chimi/icons";
 import { useChimi } from "@/components/chimi/provider";
 import { TokenLogo } from "@/components/chimi/token-logo";
 import { Blockie, Modal } from "@/components/chimi/ui";
@@ -28,6 +29,7 @@ const PAGES = [
   { to: "/swap", title: "Swap", sub: "DEX: buy or sell any coin", icon: IconSwap },
   { to: "/locks", title: "Locks", sub: "DEX: creators' first buys, locked", icon: IconLock },
   { to: "/pools", title: "Liquidity", sub: "DEX: pools, add liquidity and collect fees", icon: IconPools },
+  ...(EARN_OPEN ? ([{ to: "/earn", title: "Earn", sub: "DEX: put USDC in Mulle's vault", icon: IconCoinTip }] as const) : []),
   { to: "/analytics", title: "Analytics", sub: "Volume and launches", icon: IconChart },
   { to: "/points", title: "Points", sub: "Houses: the daily pool and the season board", icon: IconPoints },
   { to: "/houses", title: "Houses", sub: "Trade under one seal", icon: IconHouse },

@@ -9,7 +9,8 @@ import {
 } from "@openzeppelin/contracts/proxy/transparent/TransparentUpgradeableProxy.sol";
 import {ArcBpsSource} from "../src/ArcBpsSource.sol";
 import {ChimiBurner} from "../src/ChimiBurner.sol";
-import {ChimiPadV4} from "../src/ChimiPadV4.sol";
+import {ChimiPadV5} from "../src/ChimiPadV5.sol";
+import {ChimiCoinCode} from "../src/ChimiCoinV2.sol";
 import {ChimiHolderRewards} from "../src/ChimiHolderRewards.sol";
 import {ChimiCreatorLock} from "../src/ChimiCreatorLock.sol";
 import {ChimiTips} from "../src/ChimiTips.sol";
@@ -86,8 +87,10 @@ library ChimiMainnet {
         address padImpl;
         /// Holds creators' locked first buys (ChimiPadV3.createTokenWithEthLocked).
         address creatorLock;
-        /// Creates each holder-rewards coin's CoinRewards (ChimiPadV4.launch with holderRewards).
+        /// Creates each holder-rewards coin's CoinRewards (a launch with a holders' share).
         address holderRewards;
+        /// Gives the pad the creation code of the coins it makes (ChimiPadV5).
+        address coinCode;
     }
 
     // ─── 1. the stack ───────────────────────────────────────────────────────────────────────────────────────────
@@ -184,11 +187,13 @@ library ChimiMainnet {
         b.coinBurnerImpl = burner.COIN_BURNER_IMPL();
         b.creatorLock = address(new ChimiCreatorLock(s.pad));
         b.holderRewards = address(new ChimiHolderRewards(weth, s.pad));
-        b.padImpl = address(new ChimiPadV4(weth, 18, weth, b.burner, b.creatorLock, b.holderRewards));
+        b.coinCode = address(new ChimiCoinCode());
+        b.padImpl = address(new ChimiPadV5(weth, 18, weth, b.burner, b.creatorLock, b.holderRewards, b.coinCode));
     }
 
     /// @notice The pad's 5% share goes to the burner, the pad gets the launch choices (burn my coin, rewards to
-    ///         holders) and the creator first-buy lock (ChimiPadV4), and launches made before now
+    ///         holders with a share the creator picks, anti-snipe) and the creator first-buy lock (ChimiPadV5), and
+    ///         launches made before now
     ///         (whose 5% went to the platform) feed the burner too. Returns how many of those were moved.
     function wireBurns(Stack memory s, Burns memory b, address platform) internal returns (uint256 moved) {
         InstantErc20QuoteFactoryProxyInit(payable(s.pad)).setStakingPool(b.burner);

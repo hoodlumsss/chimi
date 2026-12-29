@@ -4,7 +4,7 @@ pragma solidity ^0.8.24;
 import {Script, console2} from "forge-std/Script.sol";
 import {ArcBpsSource} from "../src/ArcBpsSource.sol";
 import {ChimiBurner} from "../src/ChimiBurner.sol";
-import {ChimiPadV4} from "../src/ChimiPadV4.sol";
+import {ChimiPadV5} from "../src/ChimiPadV5.sol";
 import {ChimiHolderRewards} from "../src/ChimiHolderRewards.sol";
 import {ChimiCreatorLock} from "../src/ChimiCreatorLock.sol";
 import {ChimiTips} from "../src/ChimiTips.sol";
@@ -99,6 +99,7 @@ contract DeployChimiMainnet is Script {
             console2.log("burner", b.burner);
             console2.log("creatorLock", b.creatorLock);
             console2.log("holderRewards", b.holderRewards);
+            console2.log("coinCode", b.coinCode);
             console2.log("tips", tips);
             console2.log("launches pointed at the burner", moved);
         }
@@ -122,7 +123,7 @@ contract DeployChimiMainnet is Script {
         }
         require(chimi.code.length > 0, "CHIMI has no code");
         // A coin on this pad trades on the pad's DEX; anything else says where its pool is.
-        bool onPad = ChimiPadV4(payable(s.pad)).getPool(chimi).uniPool != address(0);
+        bool onPad = ChimiPadV5(payable(s.pad)).getPool(chimi).uniPool != address(0);
         router = vm.envOr("CHIMI_ROUTER", onPad ? s.swapRouter02 : address(0));
         fee = uint24(vm.envOr("CHIMI_POOL_FEE", onPad ? uint256(ChimiMainnet.POOL_FEE) : uint256(0)));
         require(router != address(0) && fee != 0, "CHIMI_ROUTER and CHIMI_POOL_FEE for a CHIMI that isn't on this pad");
@@ -136,7 +137,7 @@ contract DeployChimiMainnet is Script {
         address keeper,
         bool stackOnly
     ) internal view {
-        ChimiPadV4 pad = ChimiPadV4(payable(s.pad));
+        ChimiPadV5 pad = ChimiPadV5(payable(s.pad));
         require(pad.owner() == p.owner, "pad owner");
         require(pad.poolFee() == ChimiMainnet.POOL_FEE && pad.lpLocker() == s.locker, "pad DEX");
         require(pad.swapRouter() == s.swapRouter02 && pad.positionManager() == s.nfpm, "pad DEX");
@@ -152,6 +153,8 @@ contract DeployChimiMainnet is Script {
         require(ChimiCreatorLock(b.creatorLock).pad() == s.pad, "creator lock's pad");
         require(address(pad.HOLDER_REWARDS()) == b.holderRewards, "holder rewards");
         require(ChimiHolderRewards(b.holderRewards).PAD() == s.pad, "holder rewards' pad");
+        require(address(pad.COIN_CODE()) == b.coinCode && b.coinCode.code.length > 0, "coin code");
+        require(pad.maxHolderRewardBps(true) == 7_000 && pad.maxHolderRewardBps(false) == 8_000, "holders' share limits");
         require(pad.stakingPool() == b.burner, "staker leg");
         require(ChimiBurner(payable(b.burner)).keeper() == keeper, "keeper");
         require(ChimiBurner(payable(b.burner)).owner() == p.owner, "burner owner");
@@ -218,6 +221,10 @@ contract DeployChimiMainnet is Script {
             string memory hr = "holderRewards";
             vm.serializeAddress(hr, "address", b.holderRewards);
             vm.serializeString(root, "holderRewards", vm.serializeUint(hr, "block", block.number));
+            // The pad is ChimiPadV5 from the start: a holders' share the creator picks, and anti-snipe.
+            string memory lo = "launchOptions";
+            vm.serializeAddress(lo, "coinCode", b.coinCode);
+            vm.serializeString(root, "launchOptions", vm.serializeUint(lo, "block", block.number));
             string memory t = "tips";
             vm.serializeAddress(t, "address", tips);
             json = vm.serializeString(root, "tips", vm.serializeUint(t, "block", block.number));

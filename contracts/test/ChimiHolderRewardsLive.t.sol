@@ -57,6 +57,9 @@ contract ChimiHolderRewardsLiveForkTest is Test {
     address internal creatorLock;
     address internal padImplBefore;
     uint256 internal coinsBefore;
+    /// True once the pad has been upgraded past V4 (deployments.json has `launchOptions`): its code is then checked by
+    /// ChimiLaunchOptionsLive.t.sol, not here.
+    bool internal padUpgradedSince;
 
     // Fresh addresses: some of anvil's default accounts carry an EIP-7702 sweeper on GIWA Sepolia.
     address internal creator = makeAddr("hr-creator");
@@ -76,6 +79,7 @@ contract ChimiHolderRewardsLiveForkTest is Test {
         creatorLock = vm.parseJsonAddress(json, ".creatorLock.address");
         coinsBefore = ChimiPadV3(payable(p)).allTokensLength();
         padImplBefore = _implementation(p);
+        padUpgradedSince = vm.keyExistsJson(json, ".launchOptions");
 
         if (vm.keyExistsJson(json, ".holderRewards")) {
             deployed = true;
@@ -125,11 +129,13 @@ contract ChimiHolderRewardsLiveForkTest is Test {
 
     function test_live_deployed_code_is_this_build() public onlyLive {
         if (!deployed) vm.skip(true);
-        ChimiPadV3 v3 = ChimiPadV3(payable(address(pad)));
-        address built = address(
-            new ChimiPadV4(address(v3.QUOTE()), v3.quoteDecimals(), weth, address(burner), creatorLock, address(hub))
-        );
-        assertEq(keccak256(built.code), keccak256(padImplBefore.code), "pad implementation");
+        if (!padUpgradedSince) {
+            ChimiPadV3 v3 = ChimiPadV3(payable(address(pad)));
+            address built = address(
+                new ChimiPadV4(address(v3.QUOTE()), v3.quoteDecimals(), weth, address(burner), creatorLock, address(hub))
+            );
+            assertEq(keccak256(built.code), keccak256(padImplBefore.code), "pad implementation");
+        }
         vm.prank(address(hub));
         CoinRewards impl = new CoinRewards(weth);
         assertEq(keccak256(address(impl).code), keccak256(hub.COIN_REWARDS_IMPL().code), "coin rewards");

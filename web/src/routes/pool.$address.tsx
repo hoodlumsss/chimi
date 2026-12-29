@@ -29,7 +29,7 @@ function money(n: number) {
 function PoolPage() {
   const { address } = Route.useParams();
   const { coins, deployment, account, connect, loading } = useChimi();
-  // A hook coin takes no outside liquidity, so it has no page here.
+  // A hook coin's pool is a Uniswap v4 one, which this page (v3 position manager) can't add to yet, so it has no page here.
   const listed = coins.find((coin) => !coin.preview && !isHookCoin(coin) && coin.token.toLowerCase() === address.toLowerCase());
   const [found, setFound] = useState<Coin | null>(listed ?? null);
   const [missing, setMissing] = useState(false);

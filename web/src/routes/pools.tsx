@@ -84,7 +84,8 @@ function money(n: number) {
 
 function PoolsPage() {
   const { coins, deployment, account, connect, ensureChain, loading } = useChimi();
-  // Hook coins take no outside liquidity (their hook refuses it), so they have no pool to list here.
+  // This page works through the v3 position manager. A hook coin's pool is a Uniswap v4 one: it takes outside liquidity,
+  // but not through anything here yet, so it isn't listed.
   const live = useMemo(() => coins.filter((coin) => !coin.preview && !isHookCoin(coin)), [coins]);
   const ethUsd = useEthUsd();
   const { byPool: dayTrades } = useSwaps(live);

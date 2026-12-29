@@ -19,6 +19,10 @@ interface ILockerBeneficiary {
     function defaultBeneficiary() external view returns (address);
 }
 
+interface ILaunchCount {
+    function launchCount() external view returns (uint256);
+}
+
 /// @notice Chimi's hook launches on GIWA Sepolia (chain 91342): a Uniswap v4 PoolManager of Chimi's own (GIWA has no
 ///         official one), the launcher with its locker and first-buy lock, the coin factory, the router and the hook.
 ///         Adds "hooks" to web/public/deployments.json, which is what turns the new launches on in the site.
@@ -35,6 +39,12 @@ interface ILockerBeneficiary {
 ///             --rpc-url https://sepolia-rpc.giwa.io --broadcast --slow
 ///         Without PRIVATE_KEY it broadcasts as `--sender` (for a fork with `--unlocked`).
 ///         POOL_MANAGER=0x… uses a PoolManager that is already there instead of deploying one.
+///
+///         Run again when deployments.json already has "hooks", it REPLACES that set: a hook can't be changed once it
+///         is live and the launcher takes its hook only once, so a changed hook means a new launcher, locker,
+///         first-buy lock, coin factory, router and hook. The PoolManager already there is kept. It refuses if any coin
+///         has launched on the set being replaced (those coins would be left without a site), and if the hook already
+///         there takes the same calls as this one (nothing to replace).
 contract DeployChimiHooks is Script {
     uint256 internal constant CHAIN_GIWA_SEPOLIA = 91342;
     string internal constant DEPLOYMENTS = "./../web/public/deployments.json";
@@ -50,12 +60,27 @@ contract DeployChimiHooks is Script {
     function run() external {
         require(block.chainid == CHAIN_GIWA_SEPOLIA, "chain");
         string memory json = vm.readFile(DEPLOYMENTS);
-        require(!vm.keyExistsJson(json, ".hooks"), "deployments.json already has hooks");
+        bool replacing = vm.keyExistsJson(json, ".hooks");
+        address poolManager = vm.envOr("POOL_MANAGER", address(0));
+        if (replacing) {
+            address oldLauncher = vm.parseJsonAddress(json, ".hooks.launcher");
+            address oldHook = vm.parseJsonAddress(json, ".hooks.hook");
+            require(
+                uint160(oldHook) & Hooks.ALL_HOOK_MASK != _hookFlags(),
+                "the hook in deployments.json is already this kind"
+            );
+            require(
+                oldLauncher.code.length == 0 || ILaunchCount(oldLauncher).launchCount() == 0,
+                "coins have launched on the set in deployments.json, so it can't be replaced"
+            );
+            if (poolManager == address(0)) poolManager = vm.parseJsonAddress(json, ".hooks.poolManager");
+        }
         address weth = vm.parseJsonAddress(json, ".weth");
         address burner = vm.parseJsonAddress(json, ".burner.address");
         address keeper = vm.parseJsonAddress(json, ".burner.keeper");
-        address treasury =
-            vm.envOr("TREASURY", ILockerBeneficiary(vm.parseJsonAddress(json, ".dexes[1].locker")).defaultBeneficiary());
+        address treasury = vm.envOr(
+            "TREASURY", ILockerBeneficiary(vm.parseJsonAddress(json, ".dexes[1].locker")).defaultBeneficiary()
+        );
         uint256 pk = vm.envOr("PRIVATE_KEY", uint256(0));
         address sender = pk == 0 ? msg.sender : vm.addr(pk);
 
@@ -67,7 +92,7 @@ contract DeployChimiHooks is Script {
 
         if (pk == 0) vm.startBroadcast();
         else vm.startBroadcast(pk);
-        Out memory o = _deploy(sender, weth, treasury, burner, keeper);
+        Out memory o = _deploy(poolManager, sender, weth, treasury, burner, keeper);
         vm.stopBroadcast();
 
         _check(o, sender, weth, treasury, burner, keeper);
@@ -99,16 +124,45 @@ contract DeployChimiHooks is Script {
             "\n  },\n",
             '  "tips": {'
         );
+        // Replacing: the entry already there goes, up to the "tips" that follows it, and the new one takes its place.
+        if (replacing) json = _without(json, '"hooks": {', '"tips": {');
         string memory out = vm.replace(json, '"tips": {', entry);
         require(keccak256(bytes(out)) != keccak256(bytes(json)), "couldn't place hooks in deployments.json");
         vm.writeFile(DEPLOYMENTS, out);
+        require(
+            vm.parseJsonAddress(vm.readFile(DEPLOYMENTS), ".hooks.hook") == address(o.hook), "deployments.json hook"
+        );
     }
 
-    function _deploy(address sender, address weth, address treasury, address burner, address keeper)
+    /// @dev `text` with everything from `from` up to (not including) `upTo` taken out.
+    function _without(string memory text, string memory from, string memory upTo)
         internal
-        returns (Out memory o)
+        pure
+        returns (string memory)
     {
-        o.poolManager = vm.envOr("POOL_MANAGER", address(0));
+        uint256 start = vm.indexOf(text, from);
+        uint256 end = vm.indexOf(text, upTo);
+        require(start != type(uint256).max && end != type(uint256).max && start < end, "hooks entry not where expected");
+        bytes memory b = bytes(text);
+        bytes memory kept = new bytes(b.length - (end - start));
+        for (uint256 i = 0; i < start; i++) {
+            kept[i] = b[i];
+        }
+        for (uint256 i = end; i < b.length; i++) {
+            kept[i - (end - start)] = b[i];
+        }
+        return string(kept);
+    }
+
+    function _deploy(
+        address poolManager,
+        address sender,
+        address weth,
+        address treasury,
+        address burner,
+        address keeper
+    ) internal returns (Out memory o) {
+        o.poolManager = poolManager;
         if (o.poolManager == address(0)) o.poolManager = address(new PoolManager(sender));
         else require(o.poolManager.code.length > 0, "POOL_MANAGER has no code");
 
@@ -136,9 +190,8 @@ contract DeployChimiHooks is Script {
 
     function _hookFlags() internal pure returns (uint160) {
         return uint160(
-            Hooks.BEFORE_INITIALIZE_FLAG | Hooks.BEFORE_ADD_LIQUIDITY_FLAG | Hooks.BEFORE_REMOVE_LIQUIDITY_FLAG
-                | Hooks.BEFORE_SWAP_FLAG | Hooks.AFTER_SWAP_FLAG | Hooks.BEFORE_SWAP_RETURNS_DELTA_FLAG
-                | Hooks.AFTER_SWAP_RETURNS_DELTA_FLAG
+            Hooks.BEFORE_INITIALIZE_FLAG | Hooks.BEFORE_REMOVE_LIQUIDITY_FLAG | Hooks.BEFORE_SWAP_FLAG
+                | Hooks.AFTER_SWAP_FLAG | Hooks.BEFORE_SWAP_RETURNS_DELTA_FLAG | Hooks.AFTER_SWAP_RETURNS_DELTA_FLAG
         );
     }
 

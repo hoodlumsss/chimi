@@ -9,7 +9,11 @@ import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {PoolId} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
 import {BalanceDelta} from "@uniswap/v4-core/src/types/BalanceDelta.sol";
-import {BeforeSwapDelta, BeforeSwapDeltaLibrary, toBeforeSwapDelta} from "@uniswap/v4-core/src/types/BeforeSwapDelta.sol";
+import {
+    BeforeSwapDelta,
+    BeforeSwapDeltaLibrary,
+    toBeforeSwapDelta
+} from "@uniswap/v4-core/src/types/BeforeSwapDelta.sol";
 import {ModifyLiquidityParams, SwapParams} from "@uniswap/v4-core/src/types/PoolOperation.sol";
 import {LPFeeLibrary} from "@uniswap/v4-core/src/libraries/LPFeeLibrary.sol";
 import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
@@ -20,8 +24,9 @@ import {IWETH} from "./interfaces/IWETH.sol";
 /// anti-snipe.
 /// @dev Every pool here is a dynamic-fee pool owned by this hook. Each trade pays two fees:
 ///  - the POOL fee (`poolFee`, Uniswap LP fee, starts at 1%), set on every swap through the v4 fee override.
-///    It accrues to the locked launch position; the locker collects it (`ChimiLocker.collectFees`), sends the
-///    quote (wrapped ETH) side here to be split, and burns the coin side.
+///    It accrues to the pool's liquidity. The locked launch position's part is collected by the locker
+///    (`ChimiLocker.collectFees`), which sends the quote (wrapped ETH) side here to be split and burns the coin
+///    side; anyone who adds liquidity of their own earns their part of it like on any Uniswap pool.
 ///  - the HOOK fee (`hookFeeBps`, starts at 1%), taken here on the quote side of every swap.
 /// Both can only be LOWERED by the owner, never raised, and never above 1%.
 /// All quote-side fees (hook fee + collected pool fee) split the same way, fixed per launch by the creator's two
@@ -47,7 +52,6 @@ contract ChimiHook is BaseHook, IUnlockCallback, Ownable {
 
     error OnlyLauncher();
     error OnlyLocker();
-    error OnlyLockerLiquidity();
     error LiquidityLocked();
     error UnknownPool();
     error AlreadyRegistered();
@@ -103,7 +107,7 @@ contract ChimiHook is BaseHook, IUnlockCallback, Ownable {
         bool exists;
         uint16 burnBps; // share that buys back and burns the coin: 1000 (creator ticked "burn") or 0, stamped at launch
         uint16 holderBps; // share paid to the coin's holders in ETH: 0 (off) to 8000, picked by the creator, stamped
-            // at launch
+        // at launch
     }
 
     mapping(PoolId => LaunchConfig) public launchConfig;
@@ -137,11 +141,7 @@ contract ChimiHook is BaseHook, IUnlockCallback, Ownable {
     event AntiSnipeStarted(PoolId indexed poolId, uint40 start, uint32 duration);
     event SnipeFeeAccrued(PoolId indexed poolId, uint256 amount);
     event LaunchRegistered(
-        PoolId indexed poolId,
-        address indexed creator,
-        uint16 creatorShareBps,
-        uint16 burnBps,
-        uint16 holderBps
+        PoolId indexed poolId, address indexed creator, uint16 creatorShareBps, uint16 burnBps, uint16 holderBps
     );
     /// @param source 0 = hook fee on a swap, 1 = pool fee collected by the locker
     event FeesAccrued(
@@ -190,7 +190,7 @@ contract ChimiHook is BaseHook, IUnlockCallback, Ownable {
         return Hooks.Permissions({
             beforeInitialize: true,
             afterInitialize: false,
-            beforeAddLiquidity: true,
+            beforeAddLiquidity: false,
             afterAddLiquidity: false,
             beforeRemoveLiquidity: true,
             afterRemoveLiquidity: false,
@@ -284,26 +284,18 @@ contract ChimiHook is BaseHook, IUnlockCallback, Ownable {
         return this.beforeInitialize.selector;
     }
 
-    /// @dev Only the locker may add liquidity, so the remove-lock below covers every position.
-    function _beforeAddLiquidity(address sender, PoolKey calldata, ModifyLiquidityParams calldata, bytes calldata)
-        internal
-        view
-        override
-        returns (bytes4)
-    {
-        if (sender != locker) revert OnlyLockerLiquidity();
-        return this.beforeAddLiquidity.selector;
-    }
-
     /// @dev Launch liquidity is permanent. The locker may only "poke" its position with a zero delta, which
-    /// collects the pool fee and moves no liquidity. Keyed on the locker so outside LPs (if ever allowed) are free.
+    /// collects the pool fee and moves no liquidity. The lock is keyed on the locker: anyone else may add liquidity
+    /// of their own (there is no add-liquidity hook) and take it out again, with the pool fee it earned.
     function _beforeRemoveLiquidity(
         address sender,
         PoolKey calldata,
         ModifyLiquidityParams calldata params,
         bytes calldata
     ) internal view override returns (bytes4) {
-        if (sender == locker && params.liquidityDelta != 0) revert LiquidityLocked();
+        if (sender == locker && params.liquidityDelta != 0) {
+            revert LiquidityLocked();
+        }
         return this.beforeRemoveLiquidity.selector;
     }
 

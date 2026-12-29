@@ -124,10 +124,7 @@ contract ChimiLauncher is Ownable {
         string metadataURI
     );
     event DefaultsChanged(
-        uint256 creationFee,
-        uint16 defaultCreatorShareBps,
-        uint64 windowDuration,
-        uint16 windowMaxWalletBps
+        uint256 creationFee, uint16 defaultCreatorShareBps, uint64 windowDuration, uint16 windowMaxWalletBps
     );
 
     constructor(IPoolManager poolManager_, IWETH weth_, address owner_) Ownable(owner_) {
@@ -175,10 +172,18 @@ contract ChimiLauncher is Ownable {
             LaunchMath.launchPosition(sqrtPriceX96, startTick, tokenIs0, TICK_SPACING, SUPPLY);
         PoolKey memory key = tokenIs0
             ? PoolKey(
-                Currency.wrap(token), Currency.wrap(address(weth)), LPFeeLibrary.DYNAMIC_FEE_FLAG, TICK_SPACING, IHooks(address(hook))
+                Currency.wrap(token),
+                Currency.wrap(address(weth)),
+                LPFeeLibrary.DYNAMIC_FEE_FLAG,
+                TICK_SPACING,
+                IHooks(address(hook))
             )
             : PoolKey(
-                Currency.wrap(address(weth)), Currency.wrap(token), LPFeeLibrary.DYNAMIC_FEE_FLAG, TICK_SPACING, IHooks(address(hook))
+                Currency.wrap(address(weth)),
+                Currency.wrap(token),
+                LPFeeLibrary.DYNAMIC_FEE_FLAG,
+                TICK_SPACING,
+                IHooks(address(hook))
             );
 
         uint16 burnBps = p.burnOwnCoin ? COIN_BURN_BPS : 0;
@@ -334,8 +339,9 @@ contract ChimiLauncher is Ownable {
         (ethInPool, tokensInPool) = Currency.unwrap(l.key.currency0) == token ? (amount1, amount0) : (amount0, amount1);
     }
 
-    /// @notice The liquidity of a launched coin's locked position: all the pool ever has (Uniswap's own figure). A
-    /// keeper sizes a buy against it, so the buy moves the price no further than it means to.
+    /// @notice The liquidity of a launched coin's locked position (Uniswap's own figure): what the pool can never
+    /// lose, whatever others add beside it. A keeper sizes a buy against it, so the buy moves the price no further
+    /// than it means to.
     function liquidityOf(address token) external view returns (uint128 liquidity) {
         Launch storage l = _launches[token];
         if (l.token == address(0)) revert UnknownToken();

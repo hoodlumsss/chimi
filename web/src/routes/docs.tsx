@@ -209,8 +209,8 @@ function Docs() {
                 </>,
                 hooked ? (
                   <>
-                    The liquidity is locked for good: nobody, the platform included, can ever pull it, and nobody else can add liquidity to the pool. Coins
-                    launched before the hook sit in Uniswap v3 pools locked for 100 years.
+                    The launch liquidity is locked for good: nobody, the platform included, can ever pull it. Anyone may add liquidity of their own beside
+                    it and take that out again. Coins launched before the hook sit in Uniswap v3 pools locked for 100 years.
                   </>
                 ) : (
                   <>The liquidity is locked for 100 years. Nobody can pull it during the lock; after it, the platform could reclaim it.</>
@@ -652,6 +652,12 @@ function Docs() {
               while the price is inside the band. That is separate from the launch liquidity, which stays locked. Liquidity you add, you can remove or collect
               from at any time.
             </P>
+            {hooked ? (
+              <P>
+                The Pools page lists the coins in Uniswap v3 pools. A coin launched through Chimi's hook sits in a Uniswap v4 pool: that pool takes outside
+                liquidity too, and pays it the pool's half of the fee, but the Pools page can't add to it yet.
+              </P>
+            ) : null}
             <P>
               ETH goes in with the deposit itself, so only the coin needs an approval, and only for the amount you add. If the price moves past the slippage you
               picked (2% unless you change it) before the deposit lands, a full-range or wide deposit doesn't go through and nothing is added. A narrow band, or

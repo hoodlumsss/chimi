@@ -26,7 +26,7 @@ import {IChimiLauncher, IChimiRouter, IChimiTokenFactory} from "../src/interface
 contract ChimiHolderRewardsTest is Test {
     uint256 constant SUPPLY = 1_000_000_000e18;
     address constant DEAD = 0x000000000000000000000000000000000000dEaD;
-    address constant HOOK_ADDR = address(uint160(0x1000000000000000000000000000000000002AcC));
+    address constant HOOK_ADDR = address(uint160(0x10000000000000000000000000000000000022Cc));
 
     address OWNER = makeAddr("owner");
     address TREASURY = makeAddr("treasury");

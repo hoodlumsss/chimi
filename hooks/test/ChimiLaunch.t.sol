@@ -9,6 +9,8 @@ import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {PoolId} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
 import {ModifyLiquidityParams} from "@uniswap/v4-core/src/types/PoolOperation.sol";
+import {BalanceDelta} from "@uniswap/v4-core/src/types/BalanceDelta.sol";
+import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 
 import {ChimiLauncher} from "../src/ChimiLauncher.sol";
@@ -51,12 +53,57 @@ contract LockerBreaker is IUnlockCallback {
     }
 }
 
+/// @dev Somebody else's liquidity: a position of its own in a launched coin's pool, paid for and paid out by the caller.
+contract OutsideLP is IUnlockCallback {
+    IPoolManager public immutable poolManager;
+
+    constructor(IPoolManager pm) {
+        poolManager = pm;
+    }
+
+    /// @return amount0 and amount1 as the caller sees them: negative paid in, positive paid out.
+    function modify(PoolKey calldata key, int24 tickLower, int24 tickUpper, int256 liquidityDelta)
+        external
+        returns (int256 amount0, int256 amount1)
+    {
+        return abi.decode(
+            poolManager.unlock(abi.encode(msg.sender, key, tickLower, tickUpper, liquidityDelta)), (int256, int256)
+        );
+    }
+
+    function unlockCallback(bytes calldata data) external returns (bytes memory) {
+        require(msg.sender == address(poolManager), "not the pool manager");
+        (address who, PoolKey memory key, int24 tickLower, int24 tickUpper, int256 liquidityDelta) =
+            abi.decode(data, (address, PoolKey, int24, int24, int256));
+        (BalanceDelta delta,) = poolManager.modifyLiquidity(
+            key,
+            ModifyLiquidityParams({
+                tickLower: tickLower, tickUpper: tickUpper, liquidityDelta: liquidityDelta, salt: bytes32(0)
+            }),
+            ""
+        );
+        _square(key.currency0, who, delta.amount0());
+        _square(key.currency1, who, delta.amount1());
+        return abi.encode(int256(delta.amount0()), int256(delta.amount1()));
+    }
+
+    function _square(Currency currency, address who, int128 amount) private {
+        if (amount < 0) {
+            poolManager.sync(currency);
+            IERC20(Currency.unwrap(currency)).transferFrom(who, address(poolManager), uint128(-amount));
+            poolManager.settle();
+        } else if (amount > 0) {
+            poolManager.take(currency, who, uint128(amount));
+        }
+    }
+}
+
 /// @notice A whole launch on a local v4 core: launch, buy, sell, claim, and prove the liquidity lock. No fork.
 contract ChimiLaunchTest is Test {
     uint256 constant SUPPLY = 1_000_000_000e18;
     int24 constant SPACING = 200;
     // Permission bits for ChimiHook.getHookPermissions(), same mask the Base Sepolia tests mine.
-    address constant HOOK_ADDR = address(uint160(0x1000000000000000000000000000000000002AcC));
+    address constant HOOK_ADDR = address(uint160(0x10000000000000000000000000000000000022Cc));
 
     address OWNER = makeAddr("owner");
     address TREASURY = makeAddr("treasury");
@@ -182,6 +229,83 @@ contract ChimiLaunchTest is Test {
 
         vm.expectRevert(ChimiLauncher.UnknownToken.selector);
         launcher.reservesOf(address(0xBEEF));
+    }
+
+    /// @dev Alice buys coins, wraps ETH, and puts both into a position of her own around the price.
+    function _aliceAdds(address token, PoolKey memory key, OutsideLP lp)
+        internal
+        returns (int24 lower, int24 upper, uint128 added)
+    {
+        vm.prank(ALICE);
+        router.buyExactIn{value: 10 ether}(token, 0, ALICE, block.timestamp);
+        (, int24 tick) = launcher.slot0Of(token);
+        // The nearest tick the pool allows at or below the price, then 2,000 ticks (about 22%) either side.
+        int24 floor = (tick / SPACING) * SPACING;
+        if (tick < 0 && tick % SPACING != 0) floor -= SPACING;
+        (lower, upper) = (floor - 2000, floor + 2000);
+        added = launcher.liquidityOf(token) / 4;
+
+        vm.startPrank(ALICE);
+        weth.deposit{value: 20 ether}();
+        IERC20(address(weth)).approve(address(lp), type(uint256).max);
+        IERC20(token).approve(address(lp), type(uint256).max);
+        (int256 paid0, int256 paid1) = lp.modify(key, lower, upper, int256(uint256(added)));
+        vm.stopPrank();
+        assertLt(paid0, 0, "paid in one side");
+        assertLt(paid1, 0, "paid in the other");
+    }
+
+    function test_anyoneCanAddLiquidityEarnThePoolFeeAndTakeItOut() public {
+        (address token, PoolKey memory key) = _launch(0);
+        vm.warp(block.timestamp + 61);
+        OutsideLP lp = new OutsideLP(poolManager);
+        uint128 locked = launcher.liquidityOf(token);
+        (int24 lower, int24 upper, uint128 added) = _aliceAdds(token, key, lp);
+
+        (uint128 hers,,) = StateLibrary.getPositionInfo(poolManager, key.toId(), address(lp), lower, upper, bytes32(0));
+        assertEq(hers, added, "her position");
+        assertEq(StateLibrary.getLiquidity(poolManager, key.toId()), uint256(locked) + added, "both in range");
+        assertEq(launcher.liquidityOf(token), locked, "the locked position is still only the launch's");
+
+        // Trades both ways: a buy pays the pool's fee in ETH, a sale pays it in the coin.
+        vm.startPrank(CREATOR);
+        uint256 bought = router.buyExactIn{value: 2 ether}(token, 0, CREATOR, block.timestamp);
+        IERC20(token).approve(address(router), bought);
+        router.sellExactIn(token, bought, 0, CREATOR, block.timestamp);
+        vm.stopPrank();
+
+        // A zero change pays out just the fee her liquidity earned.
+        vm.prank(ALICE);
+        (int256 fee0, int256 fee1) = lp.modify(key, lower, upper, 0);
+        assertGt(fee0, 0, "pool fee, one side");
+        assertGt(fee1, 0, "pool fee, the other");
+
+        // The launch's own position earned the rest: the locker still collects it.
+        (uint256 quoteToHook, uint256 tokensBurned) = locker.collectFees(key);
+        assertGt(quoteToHook, 0, "the locked position's ETH fee");
+        assertGt(tokensBurned, 0, "the locked position's coin fee, burned");
+
+        uint256 coinsBefore = IERC20(token).balanceOf(ALICE);
+        uint256 wethBefore = weth.balanceOf(ALICE);
+        vm.prank(ALICE);
+        lp.modify(key, lower, upper, -int256(uint256(added)));
+        assertGt(IERC20(token).balanceOf(ALICE), coinsBefore, "coins back");
+        assertGt(weth.balanceOf(ALICE), wethBefore, "ETH back");
+        (hers,,) = StateLibrary.getPositionInfo(poolManager, key.toId(), address(lp), lower, upper, bytes32(0));
+        assertEq(hers, 0, "all of it out");
+        assertEq(StateLibrary.getLiquidity(poolManager, key.toId()), locked, "the launch liquidity is what is left");
+    }
+
+    function test_outsideLiquidityLeavesTheLaunchLiquidityLocked() public {
+        (address token, PoolKey memory key) = _launch(0);
+        vm.warp(block.timestamp + 61);
+        _aliceAdds(token, key, new OutsideLP(poolManager));
+
+        (int24 lower, int24 upper,) = locker.positions(key.toId());
+        uint128 locked = launcher.liquidityOf(token);
+        vm.etch(address(locker), address(new LockerBreaker(poolManager)).code);
+        vm.expectRevert();
+        LockerBreaker(address(locker)).breakOut(key, lower, upper, locked);
     }
 
     function test_liquidityIsTheLockedPositions() public {

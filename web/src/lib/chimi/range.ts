@@ -158,6 +158,28 @@ export function formatTokenPrice(n: number): string {
   return Number(n.toPrecision(12)).toLocaleString("en-US", { maximumSignificantDigits: 12 });
 }
 
+/** A price short enough to list: four figures, with K, M, B or T above a thousand ("189.3M"). Two bands a step apart never read the same. */
+export function shortTokenPrice(n: number): string {
+  if (!Number.isFinite(n) || n <= 0) return "";
+  const units: [number, string][] = [
+    [1e12, "T"],
+    [1e9, "B"],
+    [1e6, "M"],
+    [1e3, "K"],
+  ];
+  const figures = (value: number) => Number(value.toPrecision(4)).toLocaleString("en-US", { maximumSignificantDigits: 4, useGrouping: false });
+  for (let i = 0; i < units.length; i += 1) {
+    const [size, suffix] = units[i];
+    if (n < size) continue;
+    const shown = figures(n / size);
+    // 999,960 is "1000K" at four figures: say "1M".
+    if (shown === "1000" && i > 0) return `1${units[i - 1][1]}`;
+    return `${shown}${suffix}`;
+  }
+  const shown = figures(n);
+  return shown === "1000" ? "1K" : shown;
+}
+
 export function parseTokenPrice(input: string): number {
   const n = Number(input.replace(/,/g, "").trim());
   return Number.isFinite(n) ? n : Number.NaN;

@@ -10,6 +10,7 @@ import {
   parseTokenPrice,
   presetRange,
   priceMove,
+  shortTokenPrice,
   sqrtPriceX96FromTick,
   takenAt,
   ticksFromTokenPrices,
@@ -148,6 +149,35 @@ test("the prices shown for a range lead back to that same range", () => {
           const back = ticksFromTokenPrices(parseTokenPrice(formatTokenPrice(shown.min)), parseTokenPrice(formatTokenPrice(shown.max)), tokenIs0, spacing);
           assert.deepEqual(back, range, `${preset} at ${tick}, ${spacing}`);
         }
+      }
+    }
+  }
+});
+
+test("a short price keeps four figures and names the size", () => {
+  assert.equal(shortTokenPrice(189_338_516.501), "189.3M");
+  assert.equal(shortTokenPrice(783_260_636.97), "783.3M");
+  assert.equal(shortTokenPrice(352_000_000), "352M");
+  assert.equal(shortTokenPrice(1_078_632_712.77), "1.079B");
+  assert.equal(shortTokenPrice(12_345), "12.35K");
+  assert.equal(shortTokenPrice(999.4), "999.4");
+  assert.equal(shortTokenPrice(0.000123456), "0.0001235");
+  assert.equal(shortTokenPrice(0), "");
+  assert.equal(shortTokenPrice(Number.POSITIVE_INFINITY), "");
+});
+
+test("a short price rounds up into the next size instead of saying 1000 of the one below", () => {
+  assert.equal(shortTokenPrice(999_960), "1M");
+  assert.equal(shortTokenPrice(999_999_999), "1B");
+  assert.equal(shortTokenPrice(999.96), "1K");
+});
+
+test("bands one step apart never get the same short price", () => {
+  for (const spacing of [200, 400]) {
+    for (const tokenIs0 of [true, false]) {
+      for (let tick = -260_000; tick <= -120_000; tick += spacing * 7) {
+        const here = tokenPriceBounds(tick, tick + spacing, tokenIs0);
+        assert.notEqual(shortTokenPrice(here.min), shortTokenPrice(here.max), `tick ${tick}, spacing ${spacing}`);
       }
     }
   }

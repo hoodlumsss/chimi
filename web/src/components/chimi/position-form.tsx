@@ -42,6 +42,7 @@ import {
   parseTokenPrice,
   presetRange,
   priceMove,
+  shortTokenPrice,
   ticksFromTokenPrices,
   tickFromSqrtPriceX96,
   tokenPriceBounds,
@@ -120,6 +121,13 @@ function rangeLabel(range: TickRange, tokenIs0: boolean, symbol: string, spacing
   if (isFullRange(range, spacing)) return "Full range";
   const bounds = tokenPriceBounds(range.tickLower, range.tickUpper, tokenIs0);
   return `${formatTokenPrice(bounds.min)} – ${formatTokenPrice(bounds.max)} ${symbol} per ETH`;
+}
+
+/** The band in a few characters, for a list of them: "189.3M – 783.3M". The pair it is priced in is said once, beside the list. */
+function shortRange(range: TickRange, tokenIs0: boolean, spacing: number): string {
+  if (isFullRange(range, spacing)) return "Full range";
+  const bounds = tokenPriceBounds(range.tickLower, range.tickUpper, tokenIs0);
+  return `${shortTokenPrice(bounds.min)} – ${shortTokenPrice(bounds.max)}`;
 }
 
 function AmountField({
@@ -817,26 +825,41 @@ export function PositionDesk({
               </div>
               <p className="mt-1 text-[13px] text-muted">{rangeLabel(increaseRange, coin.tokenIs0, coin.symbol, spacing)}{hookLiq ? "" : ` · #${selected.id.toString()}`}</p>
               {positions.length > 1 ? (
-                <div className="mt-3 flex flex-wrap gap-1.5" role="group" aria-label="Your positions in this pool">
-                  {positions.map((position) => {
-                    const on = heldKey(position) === heldKey(selected);
-                    return (
-                      <button
-                        key={heldKey(position)}
-                        type="button"
-                        aria-pressed={on}
-                        disabled={busy}
-                        onClick={() => {
-                          setSelectedId(heldKey(position));
-                          clearForm("increase");
-                          setNote("");
-                        }}
-                        className={`chip h-7 transition-colors ${on ? "border-gold/60 bg-gold/10 text-fg" : "hover:text-fg"}`}
-                      >
-                        {rangeLabel(position, coin.tokenIs0, coin.symbol, spacing)}
-                      </button>
-                    );
-                  })}
+                <div className="mt-4">
+                  <div className="flex items-baseline justify-between gap-3 text-[12px] text-faint">
+                    <span>{positions.length} positions in this pool</span>
+                    <span>{coin.symbol} per ETH</span>
+                  </div>
+                  <div className="mt-2 grid max-h-[15.25rem] gap-1.5 overflow-y-auto" role="group" aria-label="Your positions in this pool">
+                    {positions.map((position) => {
+                      const on = heldKey(position) === heldKey(selected);
+                      const live = currentTick >= position.tickLower && currentTick < position.tickUpper;
+                      return (
+                        <button
+                          key={heldKey(position)}
+                          type="button"
+                          aria-pressed={on}
+                          aria-label={`${rangeLabel(position, coin.tokenIs0, coin.symbol, spacing)}, ${live ? "in range" : "out of range"}`}
+                          disabled={busy}
+                          onClick={() => {
+                            setSelectedId(heldKey(position));
+                            clearForm("increase");
+                            setNote("");
+                          }}
+                          className={`flex min-h-11 w-full items-center gap-2.5 rounded-xl border px-3 text-left text-[13px] transition-colors disabled:opacity-60 ${
+                            on ? "border-gold/60 bg-gold/10 text-fg" : "border-line bg-raise text-muted hover:text-fg"
+                          }`}
+                        >
+                          <span className={`size-1.5 shrink-0 rounded-full ${live ? "bg-ok" : "bg-muted"}`} />
+                          <span className="min-w-0 flex-1 truncate font-medium tabular-nums">
+                            {shortRange(position, coin.tokenIs0, spacing)}
+                            {hookLiq ? null : <span className="ml-1.5 font-normal text-faint">#{position.id.toString()}</span>}
+                          </span>
+                          <span className={`shrink-0 text-[12px] ${live ? "text-ok" : "text-faint"}`}>{live ? "In range" : "Out of range"}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
               ) : null}
               {selected.liquidity > 0n ? (

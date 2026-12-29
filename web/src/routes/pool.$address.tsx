@@ -1,11 +1,11 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { type Address } from "viem";
-import { erc20Abi, giwaChain } from "@/lib/chimi/chain";
+import { giwaChain } from "@/lib/chimi/chain";
 import { publicClient } from "@/lib/chimi/client";
 import { ago, compactCount, ethText } from "@/lib/chimi/format";
 import { fetchSwaps, useEthUsd, useSwaps } from "@/lib/chimi/live";
-import { feeLabel, fmt, isHookCoin, loadCoin, shortAddr, wethPerToken, type Coin, type PoolSwap } from "@/lib/chimi/market";
+import { fmt, isHookCoin, loadCoin, lpFeeOf, poolHolder, poolKindLabel, poolReserves, shortAddr, takesLiquidity, wethPerToken, type Coin, type PoolSwap } from "@/lib/chimi/market";
 import { usePoolPrice } from "@/lib/chimi/quote";
 import { useTokenProfile } from "@/lib/chimi/token-image";
 import { tickFromSqrtPriceX96, tokensPerEthFromTick } from "@/lib/chimi/range";
@@ -29,8 +29,8 @@ function money(n: number) {
 function PoolPage() {
   const { address } = Route.useParams();
   const { coins, deployment, account, connect, loading } = useChimi();
-  // A hook coin's pool is a Uniswap v4 one, which this page (v3 position manager) can't add to yet, so it has no page here.
-  const listed = coins.find((coin) => !coin.preview && !isHookCoin(coin) && coin.token.toLowerCase() === address.toLowerCase());
+  // A hook coin's pool has a page once the contract this page reaches it through is deployed.
+  const listed = coins.find((coin) => !coin.preview && !!deployment && takesLiquidity(deployment, coin) && coin.token.toLowerCase() === address.toLowerCase());
   const [found, setFound] = useState<Coin | null>(listed ?? null);
   const [missing, setMissing] = useState(false);
   // From the trades every page shares, so they follow what others do here too.
@@ -62,7 +62,7 @@ function PoolPage() {
     void loadCoin(deployment, address as Address)
       .then((loaded) => {
         if (cancel) return;
-        const ok = loaded && !isHookCoin(loaded) ? loaded : null;
+        const ok = loaded && takesLiquidity(deployment, loaded) ? loaded : null;
         setFound(ok);
         setMissing(!ok);
       })
@@ -77,11 +77,8 @@ function PoolPage() {
   useEffect(() => {
     if (!found || !deployment) return;
     let cancel = false;
-    void Promise.all([
-      publicClient.readContract({ address: deployment.weth, abi: erc20Abi, functionName: "balanceOf", args: [found.pool] }),
-      publicClient.readContract({ address: found.token, abi: erc20Abi, functionName: "balanceOf", args: [found.pool] }),
-    ])
-      .then(([weth, token]) => {
+    void poolReserves(deployment, found)
+      .then(({ weth, token }) => {
         if (cancel) return;
         setWethBal(weth);
         setTokenBal(token);
@@ -155,7 +152,11 @@ function PoolPage() {
   const shown = rows.filter((swap) => now - swap.time <= windowSec);
   const volUsd = ethUsd ? shown.reduce((sum, swap) => sum + (Number(swap.ethAmount) / 1e18) * ethUsd, 0) : 0;
   const dayVol = ethUsd ? rows.filter((swap) => now - swap.time <= 86_400).reduce((sum, swap) => sum + (Number(swap.ethAmount) / 1e18) * ethUsd, 0) : 0;
-  const feeRate = (coin.fee ?? 10_000) / 1_000_000;
+  // What the pool's liquidity earns of each trade: for a hook coin the pool's 1%, not the hook's.
+  const feeRate = lpFeeOf(coin) / 1_000_000;
+  const hooked = isHookCoin(coin);
+  // A hook coin's pool isn't a contract: it is known by its id, inside the PoolManager that holds every hook pool.
+  const poolRef = coin.poolId ?? coin.pool;
   const apr = tvlUsd > 0 ? ((dayVol * feeRate) / tvlUsd) * 365 * 100 : 0;
   const fees = dayVol * feeRate;
   const buckets = tf === "All" ? 12 : tf === "1W" ? 7 : 24;
@@ -225,12 +226,12 @@ function PoolPage() {
                 <span className="size-1.5 rounded-full bg-ok" />
                 {NETWORK.name}
               </span>
-              <span className="chip">v3 · {feeLabel(coin.fee)}</span>
+              <span className="chip">{poolKindLabel(coin)}</span>
               <span className="chip gap-1 pr-0.5">
-                <span className="num">{shortAddr(coin.pool)}</span>
-                <CopyButton text={coin.pool} label="Copy pool address" className="btn btn-icon btn-ghost size-6 rounded-md" size={12} />
+                <span className="num">{shortAddr(poolRef)}</span>
+                <CopyButton text={poolRef} label={hooked ? "Copy pool id" : "Copy pool address"} className="btn btn-icon btn-ghost size-6 rounded-md" size={12} />
               </span>
-              <a href={`${explorer}/address/${coin.pool}`} target="_blank" rel="noreferrer" aria-label="Pool on the explorer" className="chip hover:text-fg">
+              <a href={`${explorer}/address/${poolHolder(deployment, coin)}`} target="_blank" rel="noreferrer" aria-label={hooked ? "The pool manager on the explorer" : "Pool on the explorer"} className="chip hover:text-fg">
                 <IconExternal size={12} />
               </a>
             </div>
@@ -306,7 +307,7 @@ function PoolPage() {
 
         <section className="card min-w-0 p-5 sm:p-6">
           <h2 className="text-[17px] font-semibold tracking-[-0.01em]">Stats</h2>
-          <p className="mt-5 text-[13px] text-muted">Pool balances</p>
+          <p className="mt-5 text-[13px] text-muted">{hooked ? "Pool balances · launch liquidity and what was added here" : "Pool balances"}</p>
           <div className="num mt-2 flex justify-between gap-3 text-sm font-medium">
             <span>{fmt(wethBal, 4)} ETH</span>
             <span>

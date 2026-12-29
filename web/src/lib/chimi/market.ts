@@ -1,5 +1,5 @@
 import { decodeEventLog, formatEther, getAbiItem, pad, parseAbiItem, toEventSelector, zeroAddress, type Address, type Hex } from "viem";
-import { BUNDLED_HOOKS, HOOK_COIN_FEE, POOL_FEE, dexesOf, erc20Abi, factoryAbi, hookLauncherAbi, hookRouterAbi, isDeployed, poolAbi, type Deployment } from "@/lib/chimi/chain";
+import { BUNDLED_HOOKS, HOOK_COIN_FEE, HOOK_LP_FEE, POOL_FEE, dexesOf, erc20Abi, factoryAbi, hookLauncherAbi, hookLiquidityAbi, hookRouterAbi, isDeployed, poolAbi, type Deployment } from "@/lib/chimi/chain";
 import { publicClient } from "@/lib/chimi/client";
 import { readExplorerLogs, type ExplorerLog } from "@/lib/chimi/explorer";
 import { markListed, markReceived, readReceived } from "@/lib/chimi/received";
@@ -40,6 +40,37 @@ export const poolHolder = (dep: Deployment, coin: Pick<Coin, "pool" | "poolId">)
 /** "1%", "0.3%", "0.05%" from a v3 fee tier. */
 export function feeLabel(fee: number = POOL_FEE) {
   return `${Number((fee / 10_000).toFixed(4))}%`;
+}
+
+/** What liquidity in a coin's pool earns of each trade, in hundredths of a bip: a v3 pool's tier, or the pool's half of a hook coin's 2%. */
+export const lpFeeOf = (coin: Pick<Coin, "fee" | "poolId">): number => (isHookCoin(coin) ? HOOK_LP_FEE : (coin.fee ?? POOL_FEE));
+
+/** "v3 · 2%", or "v4 hook · 1%" (the pool's part of a hook coin's fee). */
+export const poolKindLabel = (coin: Pick<Coin, "fee" | "poolId">): string => `${isHookCoin(coin) ? "v4 hook" : "v3"} · ${feeLabel(lpFeeOf(coin))}`;
+
+/** Whether the Liquidity pages can work on a coin's pool: any v3 pool, and a hook coin's once its liquidity contract is deployed. */
+export const takesLiquidity = (dep: Deployment, coin: Pick<Coin, "poolId">): boolean => !isHookCoin(coin) || !!dep.hooks?.liquidity;
+
+/** How many of a hook pool's added positions one read sums. More than this and the sum is short, which no pool is near. */
+const ADDED_PAGE = 500n;
+
+/**
+ * What a coin's pool holds, in wei. A v3 pool's own balances. For a hook coin (the PoolManager holds every pool's
+ * money together) the locked launch position's two sides plus what positions added through Chimi's liquidity
+ * contract hold; liquidity added some other way isn't counted.
+ */
+export async function poolReserves(dep: Deployment, coin: Pick<Coin, "token" | "pool" | "poolId">): Promise<{ weth: bigint; token: bigint }> {
+  if (isHookCoin(coin) && dep.hooks) {
+    const { launcher, liquidity } = dep.hooks;
+    const [locked, added] = await Promise.all([
+      publicClient.readContract({ address: launcher, abi: hookLauncherAbi, functionName: "reservesOf", args: [coin.token] }),
+      liquidity ? publicClient.readContract({ address: liquidity, abi: hookLiquidityAbi, functionName: "addedTo", args: [coin.token, 0n, ADDED_PAGE] }) : ([0n, 0n, 0n] as const),
+    ]);
+    return { weth: locked[0] + added[0], token: locked[1] + added[1] };
+  }
+  const held = (address: Address) => publicClient.readContract({ address, abi: erc20Abi, functionName: "balanceOf", args: [coin.pool] });
+  const [weth, token] = await Promise.all([held(dep.weth), held(coin.token)]);
+  return { weth, token };
 }
 
 const Q96 = 2n ** 96n;

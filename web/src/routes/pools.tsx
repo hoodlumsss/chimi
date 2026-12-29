@@ -1,16 +1,15 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createWalletClient, custom, encodeFunctionData, type Address } from "viem";
-import { dexOf, dexesOf, erc20Abi, giwaChain, positionManagerAbi } from "@/lib/chimi/chain";
+import { HOOK_TICK_SPACING, dexOf, dexesOf, giwaChain, hookLiquidityAbi, positionManagerAbi } from "@/lib/chimi/chain";
 import { publicClient } from "@/lib/chimi/client";
 import { useMonthOfTrades } from "@/lib/chimi/history";
-import { feeLabel, isHookCoin, short, wethPerToken, type Coin } from "@/lib/chimi/market";
+import { isHookCoin, lpFeeOf, poolKindLabel, poolReserves, short, takesLiquidity, wethPerToken, type Coin } from "@/lib/chimi/market";
 import { compactUsd, pct } from "@/lib/chimi/format";
 import { useEthUsd, useSwaps } from "@/lib/chimi/live";
 import { byNumber, poolApr, tradedEth } from "@/lib/chimi/pool-rules";
 import { useTokenImages } from "@/lib/chimi/token-image";
-import { POOL_FEE } from "@/lib/chimi/chain";
-import { tickFromSqrtPriceX96 } from "@/lib/chimi/range";
+import { formatTokenPrice, isFullRange, tickFromSqrtPriceX96, tokenPriceBounds } from "@/lib/chimi/range";
 import { NotConfirmed, landed } from "@/lib/chimi/tx";
 import { activeProvider } from "@/lib/chimi/wallets";
 import { IconArrowDown, IconChevronLeft, IconChevronRight, IconPlus, IconSearch } from "@/components/chimi/icons";
@@ -60,6 +59,11 @@ type Position = {
   token1: Address;
   /** The position manager holding it: positions on each of Chimi's DEXes live in that DEX's own. */
   npm: Address;
+  /**
+   * Set on a position in a hook coin's pool, which has no id and no position manager: what it holds at the pool's
+   * price, read from the liquidity contract (its fees are in `owed0` and `owed1` like any other's).
+   */
+  hook?: { eth: bigint; tokens: bigint };
 };
 
 type SortKey = "tvl" | "vol1d" | "vol30d" | "ratio" | "apr";
@@ -84,9 +88,8 @@ function money(n: number) {
 
 function PoolsPage() {
   const { coins, deployment, account, connect, ensureChain, loading } = useChimi();
-  // This page works through the v3 position manager. A hook coin's pool is a Uniswap v4 one: it takes outside liquidity,
-  // but not through anything here yet, so it isn't listed.
-  const live = useMemo(() => coins.filter((coin) => !coin.preview && !isHookCoin(coin)), [coins]);
+  // A hook coin's pool is listed once the contract this page reaches it through is deployed.
+  const live = useMemo(() => coins.filter((coin) => !coin.preview && !!deployment && takesLiquidity(deployment, coin)), [coins, deployment]);
   const ethUsd = useEthUsd();
   const { byPool: dayTrades } = useSwaps(live);
   const monthTrades = useMonthOfTrades(live);
@@ -110,10 +113,8 @@ function PoolsPage() {
       const found: Record<string, Reserves> = {};
       await Promise.all(
         live.map(async (coin) => {
-          const held = (address: Address) => publicClient.readContract({ address, abi: erc20Abi, functionName: "balanceOf", args: [coin.pool] });
           try {
-            const [weth, token] = await Promise.all([held(deployment.weth), held(coin.token)]);
-            found[coin.pool.toLowerCase()] = { weth, token };
+            found[coin.pool.toLowerCase()] = await poolReserves(deployment, coin);
           } catch {
             // One pool that can't be read keeps what it had; the next minute asks again.
           }
@@ -152,7 +153,7 @@ function PoolsPage() {
         vol1d: usd(vol1d),
         vol30d: usd(vol30d),
         ratio: vol1d !== undefined && tvl ? vol1d / tvl : undefined,
-        apr: vol1d !== undefined && tvl ? poolApr(vol1d, tvl, coin.fee ?? POOL_FEE) : undefined,
+        apr: vol1d !== undefined && tvl ? poolApr(vol1d, tvl, lpFeeOf(coin)) : undefined,
         no30d: month === null,
         waiting: { tvl: tvl === undefined, day: !day, month: month !== null && !(month && day) },
       };
@@ -188,6 +189,18 @@ function PoolsPage() {
           next.push({ id, coin, liquidity: pos[7], tickLower: Number(pos[5]), tickUpper: Number(pos[6]), owed0: pos[10], owed1: pos[11], token0, token1, npm });
         }
       }
+      // Positions on hook coins' pools: no ids, one per coin and band, all kept by the one liquidity contract.
+      const liquidity = deployment.hooks?.liquidity;
+      if (liquidity) {
+        const list = await publicClient.readContract({ address: liquidity, abi: hookLiquidityAbi, functionName: "positionsOf", args: [account] });
+        list.forEach((pos, i) => {
+          const coin = coins.find((item) => !item.preview && isHookCoin(item) && item.token.toLowerCase() === pos.token.toLowerCase());
+          if (!coin) return;
+          const [token0, token1] = coin.tokenIs0 ? [coin.token, deployment.weth] : [deployment.weth, coin.token];
+          const [owed0, owed1] = coin.tokenIs0 ? [pos.tokenFees, pos.ethFees] : [pos.ethFees, pos.tokenFees];
+          next.push({ id: BigInt(i), coin, liquidity: pos.liquidity, tickLower: pos.tickLower, tickUpper: pos.tickUpper, owed0, owed1, token0, token1, npm: liquidity, hook: { eth: pos.eth, tokens: pos.tokens } });
+        });
+      }
       if (!cancel) setPositions(next);
     })().catch(() => undefined);
     return () => {
@@ -211,7 +224,7 @@ function PoolsPage() {
   const rowByToken = useMemo(() => new Map(rows.map((row) => [row.coin.token.toLowerCase(), row])), [rows]);
   const held = positions.filter((position) => position.coin);
   const feeUsd = held.reduce((sum, position) => sum + feeValue(position, rowByToken.get(position.coin!.token.toLowerCase()), ethUsd), 0);
-  const liqUsd = held.reduce((sum, position) => sum + liquidityValue(position, rowByToken.get(position.coin!.token.toLowerCase())), 0);
+  const liqUsd = held.reduce((sum, position) => sum + liquidityValue(position, rowByToken.get(position.coin!.token.toLowerCase()), ethUsd), 0);
   const filtered = [...rows]
     .filter((row) => {
       const q = query.trim().toLowerCase();
@@ -244,6 +257,18 @@ function PoolsPage() {
       setBusy(true);
       await ensureChain();
       for (const position of due) {
+        if (position.hook) {
+          const hash = await wallet.writeContract({
+            account,
+            chain: giwaChain,
+            address: position.npm,
+            abi: hookLiquidityAbi,
+            functionName: "collect",
+            args: [position.coin!.token, position.tickLower, position.tickUpper, true],
+          });
+          await landed(hash, "Collecting fees failed on-chain, so nothing changed. Try again.");
+          continue;
+        }
         const calls = [
           encodeFunctionData({
             abi: positionManagerAbi,
@@ -346,23 +371,23 @@ function PoolsPage() {
               const tick = tickFromSqrtPriceX96(coin.sqrtPriceX96);
               const inside = tick >= position.tickLower && tick < position.tickUpper;
               return (
-                <div key={position.id.toString()} className="card flex flex-wrap items-center gap-x-6 gap-y-4 p-4 sm:px-6 sm:py-5">
+                <div key={`${position.npm}:${position.id}`} className="card flex flex-wrap items-center gap-x-6 gap-y-4 p-4 sm:px-6 sm:py-5">
                   <PairMark symbol={coin.symbol} image={images[coin.token.toLowerCase()]} />
                   <div className="min-w-0 flex-[1_1_180px]">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="text-[17px] font-semibold">{coin.symbol} / ETH</span>
-                      <span className="chip h-6">v3 · {feeLabel(coin.fee)}</span>
+                      <span className="chip h-6">{poolKindLabel(coin)}</span>
                       <span className={`chip h-6 ${inside ? "border-ok/25 bg-ok/10 text-ok" : ""}`}>
                         <span className={`size-1.5 rounded-full ${inside ? "bg-ok" : "bg-muted"}`} />
                         {inside ? "In range" : "Out of range"}
                       </span>
                     </div>
-                    <div className="num mt-1 text-[13px] text-muted">Position #{position.id.toString()}</div>
+                    <div className="num mt-1 text-[13px] text-muted">{position.hook ? bandLabel(position, coin) : `Position #${position.id.toString()}`}</div>
                   </div>
                   <div className="flex gap-8">
                     <div>
                       <div className="text-xs text-muted">Value</div>
-                      <div className="num text-[17px] font-semibold">{money(liquidityValue(position, row))}</div>
+                      <div className="num text-[17px] font-semibold">{money(liquidityValue(position, row, ethUsd))}</div>
                     </div>
                     <div>
                       <div className="text-xs text-muted">Fees</div>
@@ -430,7 +455,7 @@ function PoolsPage() {
                     <PairMark symbol={row.coin.symbol} image={images[row.coin.token.toLowerCase()]} size={32} />
                     <span className="min-w-0">
                       <span className="block truncate font-semibold">{row.coin.symbol}/ETH</span>
-                      <span className="block truncate text-[13px] text-muted">v3 · {feeLabel(row.coin.fee)}</span>
+                      <span className="block truncate text-[13px] text-muted">{poolKindLabel(row.coin)}</span>
                     </span>
                   </span>
                   <Cell value={compactUsd(row.tvlUsd)} waiting={row.waiting.tvl} strong />
@@ -459,7 +484,7 @@ function PoolsPage() {
           </div>
         </div>
         <p className="mt-3 max-w-4xl text-xs leading-relaxed text-faint">
-          TVL is each pool’s ETH and token reserves at the pool price. Volume is the ETH side of on-chain swaps: the last day from the chain itself, the rest of the 30 days from the GIWA explorer, which can miss a few. Pool APR is 1D fees × 365 ÷ TVL at the pool’s fee tier.
+          TVL is each pool’s ETH and token reserves at the pool price{rows.some((row) => isHookCoin(row.coin)) ? "; for a v4 hook pool, the locked launch liquidity plus what was added here" : ""}. Volume is the ETH side of on-chain swaps: the last day from the chain itself, the rest of the 30 days from the GIWA explorer, which can miss a few. Pool APR is 1D fees × 365 ÷ TVL at the pool’s fee tier{rows.some((row) => isHookCoin(row.coin)) ? " (a v4 hook pool’s liquidity earns the pool’s 1%; the hook’s 1% goes to the coin’s fee split)" : ""}.
           {noPrice ? " The ETH price didn’t load, so USD columns show —." : ""}
           {missing30d ? " The explorer couldn’t list every pool’s trades, so 30D volume shows — where it’s missing." : ""}
         </p>
@@ -501,7 +526,20 @@ function feeValue(position: Position, row: Row | undefined, ethUsd?: number) {
   return eth * ethUsd + token * price * ethUsd;
 }
 
-function liquidityValue(position: Position, row: Row | undefined) {
+/** A hook position's band, as coins per ETH: it has no number to go by. */
+function bandLabel(position: Position, coin: Coin) {
+  if (isFullRange(position, HOOK_TICK_SPACING)) return "Full range";
+  const { min, max } = tokenPriceBounds(position.tickLower, position.tickUpper, coin.tokenIs0);
+  return `${formatTokenPrice(min)} to ${formatTokenPrice(max)} ${coin.symbol} per ETH`;
+}
+
+function liquidityValue(position: Position, row: Row | undefined, ethUsd?: number) {
+  if (position.hook) {
+    // Read from the contract, so it is what the position holds, not a share of the pool.
+    if (!position.coin || !ethUsd) return 0;
+    const price = Number(wethPerToken(position.coin.sqrtPriceX96, position.coin.tokenIs0)) / 1e18;
+    return (Number(position.hook.eth) / 1e18 + (Number(position.hook.tokens) / 1e18) * price) * ethUsd;
+  }
   if (!row || !position.coin || position.coin.liquidity === 0n || position.liquidity === 0n) return 0;
   const tick = tickFromSqrtPriceX96(position.coin.sqrtPriceX96);
   if (tick < position.tickLower || tick >= position.tickUpper) return 0;

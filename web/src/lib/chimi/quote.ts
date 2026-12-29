@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
 import { encodeAbiParameters, keccak256, numberToHex, type Address, type Hex } from "viem";
-import { POOL_FEE, dexOf, poolAbi, routerAbi, type Deployment } from "@/lib/chimi/chain";
+import { POOL_FEE, dexOf, hookLauncherAbi, hookRouterAbi, poolAbi, routerAbi, type Deployment } from "@/lib/chimi/chain";
 import { publicClient } from "@/lib/chimi/client";
 import { amountText } from "@/lib/chimi/format";
-import { estimatedOut, wethPerToken, type Coin } from "@/lib/chimi/market";
+import { estimatedOut, hookLauncherOf, isHookCoin, wethPerToken, type Coin } from "@/lib/chimi/market";
 import { carried, floorAtPress, isFresh, minimumOut } from "@/lib/chimi/quote-rules";
 
 /*
@@ -23,6 +23,19 @@ const allowanceSlot = (owner: Address, spender: Address): Hex =>
 /** What the pool would pay out right now for `amountIn`: coins for ETH when buying, ETH for coins when selling. */
 export async function quoteTrade(deployment: Deployment, coin: Coin, side: "buy" | "sell", amountIn: bigint): Promise<bigint> {
   const buying = side === "buy";
+  if (isHookCoin(coin)) {
+    // A hook coin's router has its own quote: it runs the swap and undoes it, so the answer has every fee in it,
+    // anti-snipe included, and nobody has to hold anything.
+    if (!deployment.hooks) throw new Error("Hook launches aren't on this deployment.");
+    const { result } = await publicClient.simulateContract({
+      account: STAND_IN,
+      address: deployment.hooks.router,
+      abi: hookRouterAbi,
+      functionName: buying ? "quoteBuyExactIn" : "quoteSellExactIn",
+      args: [coin.token, amountIn],
+    });
+    return result;
+  }
   const word = numberToHex(amountIn, { size: 32 });
   const router = dexOf(deployment, coin).swapRouter;
   const { result } = await publicClient.simulateContract({
@@ -50,9 +63,12 @@ export async function quoteTrade(deployment: Deployment, coin: Coin, side: "buy"
 const DEBOUNCE_MS = 220;
 const AGAIN_MS = 12_000;
 
-/** The pool's price right now (sqrtPriceX96), straight from the pool. */
+/** The pool's price right now (sqrtPriceX96), straight from the pool (for a hook coin, from the launcher). */
 export async function poolPriceNow(pool: Address): Promise<bigint> {
-  const slot0 = await publicClient.readContract({ address: pool, abi: poolAbi, functionName: "slot0" });
+  const launcher = hookLauncherOf(pool);
+  const slot0 = launcher
+    ? await publicClient.readContract({ address: launcher, abi: hookLauncherAbi, functionName: "slot0Of", args: [pool] })
+    : await publicClient.readContract({ address: pool, abi: poolAbi, functionName: "slot0" });
   return slot0[0];
 }
 

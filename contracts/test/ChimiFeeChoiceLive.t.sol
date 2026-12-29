@@ -144,13 +144,17 @@ contract ChimiFeeChoiceLiveForkTest is Test {
         pad.initialize(creator, creator, creator, creator, 1);
     }
 
-    /// @dev The deployed code is this build: the same contracts with the same constructor arguments give the same bytes.
+    /// @dev The deployed code is this build: the same contract with the same constructor arguments gives the same bytes.
+    ///      The pad itself has been upgraded since (holder rewards, then launch options); its code is checked by the
+    ///      newest of those suites, so only a run that just put V2 in compares it here.
     function test_live_deployed_code_is_this_build() public onlyLive {
-        assertEq(
-            keccak256(address(new ChimiPadV2(weth, 18, weth, address(burner))).code),
-            keccak256(_implementation().code),
-            "pad implementation"
-        );
+        if (!deployed) {
+            assertEq(
+                keccak256(address(new ChimiPadV2(weth, 18, weth, address(burner))).code),
+                keccak256(_implementation().code),
+                "pad implementation"
+            );
+        }
         vm.prank(address(burner));
         CoinBurner impl = new CoinBurner(weth);
         assertEq(keccak256(address(impl).code), keccak256(burner.COIN_BURNER_IMPL().code), "coin burner");
@@ -164,18 +168,21 @@ contract ChimiFeeChoiceLiveForkTest is Test {
         assertEq(cBps, 7_000);
         assertEq(sBps, 0);
         // Coins on the 2% locker from before kept their percentages (70/15/15) and their 15% now goes to the CHIMI
-        // burn; coins launched since pay it 5%.
+        // burn; coins launched since pay it 5%, the platform 15%, and split the other 80% between the creator and the
+        // coin's own leg (its burn, its holders, or both) however the creator chose.
         uint256[] memory ids = locker.allLockedPositions();
         if (!deployed) assertEq(moved, ids.length, "every 2% coin was on the flywheel");
         for (uint256 i = 0; i < ids.length; i++) {
             (address w, uint16 bps) = locker.stakerSplits(ids[i]);
             (, uint16 c) = locker.creatorSplits(ids[i]);
+            (,,,, uint16 own) = locker.locks(ids[i]);
             assertEq(w, address(burner));
             if (bps == 1_500) {
                 assertEq(c, 7_000);
+                assertEq(own, 0);
             } else {
                 assertEq(bps, 500);
-                assertTrue(c == 7_000 || c == 8_000);
+                assertEq(uint256(c) + own, 8_000, "creator and the coin's own leg share 80%");
             }
         }
     }

@@ -227,9 +227,10 @@ contract ChimiLiveForkTest is Test {
                 assertEq(stakerBps, 0);
                 assertEq(backingBps, 0);
             } else {
-                // later DEXes: whatever the creator's share, the platform keeps 15% and the staker share goes to
-                // the pad's staking pool (the flywheel, or what replaced it)
-                assertTrue(creatorBps == 7000 || creatorBps == 8000, "creator share");
+                // later DEXes: whatever the creator's share (80% at most; a creator can give any part of it to the
+                // coin's burn and its holders), the platform keeps 15% and the staker share goes to the pad's
+                // staking pool (the flywheel, or what replaced it)
+                assertLe(creatorBps, 8000, "creator share");
                 assertEq(10_000 - uint256(creatorBps) - stakerBps - backingBps, 1500, "platform keeps 15%");
                 assertEq(stakerWallet, factory.stakingPool());
             }

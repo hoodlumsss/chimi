@@ -77,15 +77,16 @@ const month = new Map<string, { at: number; swaps: PoolSwap[] }>();
 export function useMonthOfTrades(coins: Coin[]): Record<string, PoolSwap[] | null> {
   const key = coins
     .filter((c) => !c.preview)
-    .map((c) => `${c.pool.toLowerCase()}:${c.tokenIs0 ? 1 : 0}`)
+    .map((c) => `${c.pool.toLowerCase()}:${c.tokenIs0 ? 1 : 0}:${c.token.toLowerCase()}`)
     .join(",");
   const [found, setFound] = useState<Record<string, PoolSwap[] | null>>({});
 
   useEffect(() => {
     if (!key) return;
     const pools = key.split(",").map((item) => {
-      const [pool, is0] = item.split(":");
-      return { pool: pool as Coin["pool"], tokenIs0: is0 === "1" };
+      const [pool, is0, token] = item.split(":");
+      // The coin's address goes along: a hook coin's trades are read by it (market.ts).
+      return { pool: pool as Coin["pool"], tokenIs0: is0 === "1", token: token as Coin["token"] };
     });
     let off = false;
     let reading = false;

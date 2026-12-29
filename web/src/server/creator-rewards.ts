@@ -13,6 +13,8 @@ import { env } from "@/server/env";
 
 const deployment = deploymentJson as Deployment;
 const FEES_COLLECTED = toEventSelector("event FeesCollected(uint256 indexed tokenId, address indexed to, uint256 amount0, uint256 amount1)");
+/** Hook coins (../hooks) pay a creator when the fees are claimed, and the hook's own log says how much. */
+const CREATOR_FEES_CLAIMED = toEventSelector("event CreatorFeesClaimed(bytes32 indexed poolId, address indexed to, uint256 amount)");
 const KEEP_MS = 120_000;
 
 export type CreatorRewards = {
@@ -48,11 +50,20 @@ async function sweepsOf(locker: Address): Promise<Sweep[]> {
   });
 }
 
+/** Every creator claim at the hook: how many, and the wei paid. */
+async function hookClaims(): Promise<{ paid: bigint; claims: number; pools: number }> {
+  const hooks = deployment.hooks;
+  if (!hooks) return { paid: 0n, claims: 0, pools: 0 };
+  const logs = await readExplorerLogs(hooks.hook, CREATOR_FEES_CLAIMED, BigInt(hooks.block), "latest");
+  const paid = logs.reduce((sum, log) => sum + decodeAbiParameters([{ type: "uint256" }], log.data)[0], 0n);
+  return { paid, claims: logs.length, pools: new Set(logs.map((log) => log.topics[1])).size };
+}
+
 async function read(): Promise<CreatorRewards> {
   const client = createPublicClient({ chain: giwaChain, transport: http(env("GIWA_RPC") || undefined, { batch: true }) }) as PublicClient;
   // The DEXes' lockers, each with the position manager whose ids it holds.
   const dexes = [...new Map(dexesOf(deployment).map((d) => [d.locker.toLowerCase(), d])).values()];
-  const sweeps = (await Promise.all(dexes.map((d) => sweepsOf(d.locker)))).flat();
+  const [sweeps, hooked] = await Promise.all([Promise.all(dexes.map((d) => sweepsOf(d.locker))).then((found) => found.flat()), hookClaims()]);
 
   const swept = [...new Map(sweeps.map((s) => [positionKey(s.locker, s.positionId), s])).values()];
   const managerOf = new Map(dexes.map((d) => [d.locker.toLowerCase(), d.positionManager]));
@@ -74,5 +85,5 @@ async function read(): Promise<CreatorRewards> {
     terms.set(positionKey(s.locker, s.positionId), { creatorBps, ethIs0: token0 === weth });
   });
 
-  return { paidWei: paidToCreators(sweeps, terms).toString(), sweeps: sweeps.length, positions: swept.length, at: Date.now() };
+  return { paidWei: (paidToCreators(sweeps, terms) + hooked.paid).toString(), sweeps: sweeps.length + hooked.claims, positions: swept.length + hooked.pools, at: Date.now() };
 }

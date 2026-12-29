@@ -5,7 +5,7 @@
  */
 import { createPublicClient, formatEther, http, parseAbiItem, type Address } from "viem";
 import deployment from "../../public/deployments.json";
-import { dexesOf, factoryAbi, giwaChain, poolAbi, type Deployment } from "@/lib/chimi/chain";
+import { dexesOf, factoryAbi, giwaChain, hookLauncherAbi, poolAbi, type Deployment } from "@/lib/chimi/chain";
 import { followingOf, type FollowsState } from "@/lib/chimi/follow-rules";
 import { readProfiles } from "@/lib/chimi/identity";
 import {
@@ -44,6 +44,10 @@ const PROFILE_BATCH = 300;
 export const swapEvent = parseAbiItem(
   "event Swap(address indexed sender, address indexed recipient, int256 amount0, int256 amount1, uint160 sqrtPriceX96, uint128 liquidity, int24 tick)",
 );
+
+/** A trade through the hook coins' router: it names the coin and who traded (the launcher, for a creator's first buy). */
+export const chimiSwapEvent = parseAbiItem("event ChimiSwap(address indexed token, address indexed trader, bool buy, uint256 amountIn, uint256 amountOut, uint160 sqrtPriceX96)");
+const HOOK_PAGE = 200;
 
 export const giwa = () =>
   // GIWA_RPC points the server at another node, such as a local fork.
@@ -152,12 +156,30 @@ async function advance(prev: PointsFile | null, settings: PointsSettings, leads:
     book.tokens = length;
   }
 
+  // Hook-launched coins since the last read. They have no pool contract, so each is kept under its own address.
+  const d = deployment as Deployment;
+  if (d.hooks) {
+    const launcher = d.hooks.launcher;
+    const count = Number(await client.readContract({ address: launcher, abi: hookLauncherAbi, functionName: "launchCount", blockNumber: head.number }));
+    for (let at = book.hooked ?? 0; at < count; at += HOOK_PAGE) {
+      const page = await client.readContract({ address: launcher, abi: hookLauncherAbi, functionName: "tokensPage", args: [BigInt(at), BigInt(HOOK_PAGE)], blockNumber: head.number });
+      for (const launch of page) {
+        book.pools[launch.token.toLowerCase()] = {
+          token: launch.token.toLowerCase(),
+          creator: launch.creator.toLowerCase(),
+          wethIs0: launch.key.currency0.toLowerCase() === deployment.weth.toLowerCase(),
+        };
+      }
+    }
+    book.hooked = count;
+  }
+
   // Swaps on every Chimi pool, a span at a time. A swap pays out to its recipient, which is the trader when it sent the
   // transaction too (sale-rules.ts creditOf). When a router took the output to unwrap it, the trader is whoever sent the
   // transaction. A first buy locked at launch pays out to the creator lock, so the same goes for it: the trader is the
   // creator, whose own coin earns them nothing.
-  const pools = Object.keys(book.pools) as Address[];
-  const d = deployment as Deployment;
+  // Only real pools are asked for Swap logs: a hook coin sits under its own address and trades through the router.
+  const pools = Object.keys(book.pools).filter((p) => book.pools[p]!.token !== p) as Address[];
   const passers = new Set(
     [...dexesOf(d).flatMap((x) => [x.swapRouter, x.positionManager]), ...(d.creatorLock ? [d.creatorLock.address] : [])].map((a) => a.toLowerCase()),
   );
@@ -171,7 +193,7 @@ async function advance(prev: PointsFile | null, settings: PointsSettings, leads:
   for (let spans = 0; book.through < headNum && spans < MAX_SPANS && Date.now() - started < TIME_BUDGET_MS; spans += PARALLEL) {
     const from = book.through + 1;
     let to = Math.min(headNum, from + SPAN * PARALLEL - 1);
-    if (pools.length > 0) {
+    if (pools.length > 0 || d.hooks) {
       let swaps: ScoredSwap[];
       try {
         ({ swaps, to } = await readSwaps(client, book, pools, passers, from, to));
@@ -253,19 +275,33 @@ async function readSwaps(client: ReturnType<typeof giwa>, book: PointsFile, pool
     const { recipient, amount0, amount1 } = log.args;
     const [weth, coin] = pool.wethIs0 ? [amount0, amount1] : [amount1, amount0];
     // The pool paying the coin out is someone buying it.
-    return [{ ...log, pool, recipient, eth: Number(formatEther(weth < 0n ? -weth : weth)), buy: coin < 0n }];
+    return [{ ...log, pool, recipient, eth: Number(formatEther(weth < 0n ? -weth : weth)), buy: coin < 0n, named: undefined as string | undefined }];
+  });
+  // Hook coins: one log on their router per trade, which says who traded. The launcher stands in for a creator's first
+  // buy, and that is the creator's own trade.
+  const hooks = (deployment as Deployment).hooks;
+  const hookLogs = hooks
+    ? (await Promise.all(ranges.map(([a, b]) => client.getLogs({ address: hooks.router, event: chimiSwapEvent, fromBlock: BigInt(a!), toBlock: BigInt(b!), strict: true })))).flat()
+    : [];
+  const hookSwaps = hookLogs.flatMap((log) => {
+    const pool = book.pools[log.args.token.toLowerCase()];
+    if (!pool) return [];
+    const { trader, buy, amountIn, amountOut } = log.args;
+    const named = hooks && trader.toLowerCase() === hooks.launcher.toLowerCase() ? pool.creator : trader.toLowerCase();
+    return [{ ...log, pool, recipient: trader, eth: Number(formatEther(buy ? amountIn : amountOut)), buy, named: named as string | undefined }];
   });
   const facts = await swapFacts(
     client,
-    swaps.filter((s) => s.eth >= MIN_TRADE_ETH),
-    // Only a buy, or a trade a router took the output of, says too little without its sender.
-    (s) => s.buy || passers.has(s.recipient.toLowerCase()),
+    [...swaps, ...hookSwaps].filter((s) => s.eth >= MIN_TRADE_ETH),
+    // Only a buy, or a trade a router took the output of, says too little without its sender. The hook coins' router
+    // names the trader itself.
+    (s) => !s.named && (s.buy || passers.has(s.recipient.toLowerCase())),
     to,
   );
   return {
     to: facts.to,
-    swaps: facts.swaps.flatMap(({ log: { pool, recipient, eth, buy }, time, sender }): ScoredSwap[] => {
-      const credit = creditOf({ recipient, buy }, sender, passers);
+    swaps: facts.swaps.flatMap(({ log: { pool, recipient, eth, buy, named }, time, sender }): ScoredSwap[] => {
+      const credit = named ? { wallet: named } : creditOf({ recipient, buy }, sender, passers);
       return credit ? [{ ...credit, creator: pool.creator, eth, ts: time, token: pool.token, buy }] : [];
     }),
   };

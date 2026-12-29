@@ -1,19 +1,23 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useEffect, useState, type ReactNode } from "react";
 import { formatEther, parseEther } from "viem";
-import { POOL_FEE, factoryAbi } from "@/lib/chimi/chain";
+import { POOL_FEE, factoryAbi, hookLauncherAbi } from "@/lib/chimi/chain";
 import { publicClient } from "@/lib/chimi/client";
 import { ethText, money } from "@/lib/chimi/format";
 import { useEthUsd } from "@/lib/chimi/live";
-import { bpsLabel, hasFeeChoice, hasHolderRewards, splitFor, type FeeSplit } from "@/lib/chimi/fee-split";
+import { DEFAULT_HOLDER_BPS, bpsLabel, hasFeeChoice, hasHolderRewards, hasLaunchOptions, splitFor, type FeeSplit } from "@/lib/chimi/fee-split";
+import { clampHolderBps } from "@/lib/chimi/fee-rules";
+import { fallLabel } from "@/lib/chimi/launch-rules";
 import { CLIFF_PRESETS, DAY, VEST_PRESETS, describePlan, planProblem } from "@/lib/chimi/creator-lock-rules";
 import { feeLabel, fmt, short } from "@/lib/chimi/market";
+import { USUAL_WINDOW, hookFirstBuy, hookWindow } from "@/lib/chimi/hook-launch";
 import { saveTokenMeta, shrinkImage } from "@/lib/chimi/meta";
 import { publishTokenProfile, refreshTokenProfiles } from "@/lib/chimi/token-image";
 import { NotConfirmed } from "@/lib/chimi/tx";
 import { IconCheck, IconClose, IconImage, IconLock, IconPlus, IconTelegram, IconX } from "@/components/chimi/icons";
 import { useChimi } from "@/components/chimi/provider";
 import { LaunchMoment } from "@/components/chimi/launch-moment";
+import { FeeSplitter, SnipeGuard } from "@/components/chimi/launch-options";
 import { TokenArt } from "@/components/chimi/token-logo";
 import { SentNote, toastSent } from "@/components/chimi/trade-done";
 import { Note, PageHead } from "@/components/chimi/ui";
@@ -64,6 +68,9 @@ function LaunchPage() {
   // Burn the coin with 10% of its fees: ticked unless the creator unticks it.
   const [burnOwn, setBurnOwn] = useState(true);
   const [holderRewards, setHolderRewards] = useState(true);
+  // Where the creator picks them (ChimiPadV5): the holders' share of the ETH fees, and how long anti-snipe lasts.
+  const [holderBps, setHolderBps] = useState(DEFAULT_HOLDER_BPS);
+  const [snipeSeconds, setSnipeSeconds] = useState(0);
   // Lock the first buy in the public creator lock: off unless the creator ticks it.
   const [lockOn, setLockOn] = useState(false);
   const [cliffDays, setCliffDays] = useState("90");
@@ -71,6 +78,8 @@ function LaunchPage() {
   const [balance, setBalance] = useState<bigint>();
   const [fee, setFee] = useState<bigint>();
   const [virtualQuote, setVirtualQuote] = useState<bigint>();
+  // Hook launches: what the launcher itself says a first buy gets, by the ETH it was asked about.
+  const [exactBuy, setExactBuy] = useState<{ eth: string; coins: bigint }>();
   const [tried, setTried] = useState(false);
   const [note, setNote] = useState<ReactNode>("");
   const [kind, setKind] = useState<"" | "bad" | "good">("");
@@ -99,8 +108,10 @@ function LaunchPage() {
       return;
     }
     let cancel = false;
-    void publicClient
-      .readContract({ address: deployment.factory, abi: factoryAbi, functionName: "creationFeeDue", args: [account] })
+    void (deployment.hooks
+      ? publicClient.readContract({ address: deployment.hooks.launcher, abi: hookLauncherAbi, functionName: "creationFee" })
+      : publicClient.readContract({ address: deployment.factory, abi: factoryAbi, functionName: "creationFeeDue", args: [account] })
+    )
       .then((due) => {
         if (!cancel) setFee(due);
       })
@@ -171,7 +182,8 @@ function LaunchPage() {
         devBuy.trim() || "0",
         burnOwn,
         locking ? { cliff: cliffN * DAY, vesting: vestN * DAY } : undefined,
-        rewardsOffered && holderRewards,
+        rewardsOffered && (optionsOffered ? holderBps > 0 : holderRewards),
+        optionsOffered ? { holderRewardBps: holderBps, antiSnipeSeconds: snipeSeconds } : undefined,
       );
       const profile = {
         description: description.trim(),
@@ -236,16 +248,47 @@ function LaunchPage() {
   // New coins launch on the last DEX: its fee and how the ETH side of fees is shared.
   const choice = !!deployment && hasFeeChoice(deployment);
   const rewardsOffered = !!deployment && hasHolderRewards(deployment);
-  const split = deployment ? splitFor(deployment, burnOwn, rewardsOffered && holderRewards) : null;
+  const optionsOffered = !!deployment && hasLaunchOptions(deployment);
+  const split = deployment ? splitFor(deployment, burnOwn, optionsOffered ? holderBps : rewardsOffered && holderRewards) : null;
   const coinName = symbol.trim() || "your coin";
   const launchFee = split?.fee ?? POOL_FEE;
-  const received = buyOk ? tokensOut(buy, quote, launchFee) : 0n;
+  const exact = exactBuy && buyOk && buy > 0n && exactBuy.eth === buy.toString() ? exactBuy.coins : undefined;
+  const received = buyOk ? (exact ?? tokensOut(buy, quote, launchFee)) : 0n;
   const share = received === 0n ? 0 : Number((received * 10_000n) / SUPPLY) / 100;
   const fdvEth = quote === 0n ? 0 : Number((quote * SUPPLY) / VIRTUAL_TOKEN) / 1e18;
   const opensAt = fdvEth ? (ethUsd ? money(fdvEth * ethUsd) : `${ethText(fdvEth)} ETH`) : undefined;
   const broke = !!account && balance !== undefined && total > balance;
   // The first-buy lock, where the pad offers it.
-  const canLock = !!deployment?.creatorLock;
+  const canLock = !!deployment?.creatorLock || !!deployment?.hooks;
+  // Hook launches (../hooks): the fees and anti-snipe live in a Uniswap v4 hook, and the early cut is a fee to holders.
+  const hooked = !!deployment?.hooks;
+  // The opening limit every hook coin gets: for a moment after launch no wallet can hold more than a small share.
+  const [opening, setOpening] = useState(USUAL_WINDOW);
+  useEffect(() => {
+    if (!deployment?.hooks) return;
+    let off = false;
+    void hookWindow(deployment).then((w) => {
+      if (!off) setOpening(w);
+    });
+    return () => {
+      off = true;
+    };
+  }, [deployment]);
+  const buyKey = buyOk ? buy.toString() : "0";
+  useEffect(() => {
+    if (!deployment?.hooks || buyKey === "0") return;
+    let off = false;
+    // A moment after the last keystroke, so typing an amount asks once.
+    const timer = setTimeout(() => {
+      void hookFirstBuy(deployment, BigInt(buyKey), account as `0x${string}` | undefined).then((coins) => {
+        if (!off && coins !== undefined) setExactBuy({ eth: buyKey, coins });
+      });
+    }, 250);
+    return () => {
+      off = true;
+      clearTimeout(timer);
+    };
+  }, [deployment, buyKey, account]);
   const cliffN = Math.floor(Number(cliffDays || "0"));
   const vestN = Math.floor(Number(vestDays || "0"));
   const lockProblem = lockOn ? planProblem(cliffN, vestN) : null;
@@ -412,7 +455,11 @@ function LaunchPage() {
                 <span className="text-muted">Leave it empty to launch without buying.</span>
               )}
             </p>
-            {buy > 0n && quote > 0n ? <p className="mt-1 text-xs text-faint">An estimate at the opening price, after the {feeLabel(launchFee)} pool fee.</p> : null}
+            {buy > 0n && quote > 0n ? (
+              <p className="mt-1 text-xs text-faint">
+                {exact !== undefined ? `What the launcher works out for a first buy, after the ${feeLabel(launchFee)} trading fee.` : `An estimate at the opening price, after the ${feeLabel(launchFee)} ${hooked ? "trading" : "pool"} fee.`}
+              </p>
+            ) : null}
             {canLock ? (
               <LockChoice
                 on={lockOn}
@@ -428,7 +475,35 @@ function LaunchPage() {
             ) : null}
           </Panel>
 
-          {choice && split ? (
+          {optionsOffered && split ? (
+            <>
+              <Panel step="4" title="Trading fees" sub={`Every trade pays ${hooked ? "" : "the pool "}${feeLabel(launchFee)}${hooked ? " in fees" : ""}. Set how much of it ${coinName}’s holders earn. This can’t be changed after launch.`}>
+                <FeeSplitter
+                  coin={symbol.trim() || "Coin"}
+                  split={split}
+                  burnOwn={burnOwn}
+                  holderBps={holderBps}
+                  onHolderBps={setHolderBps}
+                  onBurnOwn={(on) => {
+                    setBurnOwn(on);
+                    // The burn comes out of the creator's side, so what is left to give may be smaller.
+                    setHolderBps((bps) => clampHolderBps(bps, on));
+                  }}
+                />
+              </Panel>
+              <Panel
+                step="5"
+                title="Anti-snipe"
+                sub={
+                  hooked
+                    ? "Optional. For a short time after launch, a buy pays an extra fee that starts very high and falls to nothing, so bots can’t take the supply in the first seconds. The fee goes to your coin’s holders."
+                    : "Optional. For a short time after launch, a buy keeps only part of its coins and the rest is burned, so bots can’t take the supply in the first seconds."
+                }
+              >
+                <SnipeGuard coin={symbol.trim() || "your coin"} seconds={snipeSeconds} onSeconds={setSnipeSeconds} toHolders={hooked} />
+              </Panel>
+            </>
+          ) : choice && split ? (
             <Panel step="4" title="Trading fees" sub={`Every trade pays the pool ${feeLabel(launchFee)}. Choose what your coin’s share of it does. This can’t be changed after launch.`}>
               <div className="grid gap-3">
                 <FeeChoiceBox
@@ -466,12 +541,25 @@ function LaunchPage() {
               {[
                 ["Supply", "1,000,000,000"],
                 ["Quote", "Wrapped ETH"],
-                ["Pool fee", feeLabel(launchFee)],
-                ["Lock", "100 years, then the beneficiary"],
+                hooked ? ["Trading fee", `${feeLabel(launchFee)}: 1% to the pool, 1% taken by the hook`] : ["Pool fee", feeLabel(launchFee)],
+                ["Lock", hooked ? "For good: nobody can take the launch liquidity out" : "100 years, then the beneficiary"],
                 ["Creator share", `${bpsLabel(split?.creatorBps ?? 7_000)} of the ETH trading fees`],
                 ...(split ? shareRows(split, symbol.trim()) : []),
                 ["Token-side fees", "Burned"],
-                ["Transfer tax", "None. The pool fee is the only cost of a trade"],
+                ...(hooked && opening.seconds > 0 ? ([["Opening limit", `First ${fallLabel(opening.seconds)}: no wallet can hold more than ${bpsLabel(opening.bps)} of the supply. Your own first buy is not limited`]] as [string, string][]) : []),
+                ["Transfer tax", hooked ? "None. The trading fee is the only cost of a trade" : "None. The pool fee is the only cost of a trade"],
+                ...(optionsOffered
+                  ? ([
+                      [
+                        "Anti-snipe",
+                        snipeSeconds === 0
+                          ? "Off"
+                          : hooked
+                            ? `First ${fallLabel(snipeSeconds)}: buys pay an extra fee that falls from 98% to nothing, paid to holders`
+                            : `First ${fallLabel(snipeSeconds)}: buys are cut from 99% down to nothing, and the cut is burned`,
+                      ],
+                    ] as [string, string][])
+                  : []),
                 ["Opens at", opensAt ? `About ${opensAt} market cap` : "—"],
               ].map(([label, value]) => (
                 <div key={label} className="flex items-baseline justify-between gap-4 border-b border-line/70 pb-3">
@@ -499,6 +587,8 @@ function LaunchPage() {
                 <Row label="First buy" value={buy > 0n ? `${fmt(buy, 4)} ETH${quote > 0n ? ` · ${share.toFixed(2)}%` : ""}` : "None"} />
                 {canLock && buy > 0n ? <Row label="Lock" value={locking ? describePlan(cliffN, vestN) : lockOn ? "Fix the lock" : "None"} /> : null}
                 {choice && split ? <Row label="Your share of fees" value={bpsLabel(split.creatorBps)} /> : null}
+                {optionsOffered && split ? <Row label="Holders’ share of fees" value={split.coinHoldersBps ? bpsLabel(split.coinHoldersBps) : "None"} /> : null}
+                {optionsOffered ? <Row label="Anti-snipe" value={snipeSeconds > 0 ? `First ${fallLabel(snipeSeconds)}` : "Off"} /> : null}
                 <div className="flex items-baseline justify-between gap-4 border-t border-line pt-3">
                   <dt className="font-medium">You pay</dt>
                   <dd className="num text-right text-lg font-semibold tracking-[-0.01em]">
@@ -521,7 +611,7 @@ function LaunchPage() {
             <Check on>
               <span className="inline-flex items-center gap-1.5">
                 <IconLock size={13} className="text-gold" />
-                The launch liquidity is locked for 100 years.
+                {hooked ? "The launch liquidity is locked for good." : "The launch liquidity is locked for 100 years."}
               </span>
             </Check>
             {locking ? (
@@ -530,6 +620,13 @@ function LaunchPage() {
                   <IconLock size={13} className="text-gold" />
                   Your first buy goes straight into the public creator lock: {describePlan(cliffN, vestN)}.
                 </span>
+              </Check>
+            ) : null}
+            {optionsOffered && snipeSeconds > 0 ? (
+              <Check on>
+                {hooked
+                  ? `Buys in the first ${fallLabel(snipeSeconds)} pay an extra fee to holders, from 98% at launch down to nothing. ${buy > 0n ? "Your first buy doesn’t pay it." : "Sells don’t pay it."}`
+                  : `Buys in the first ${fallLabel(snipeSeconds)} keep only part of their coins, from 1% at launch up to all of them. ${buy > 0n ? "Your first buy is not cut." : "The rest is burned."}`}
               </Check>
             ) : null}
             <Check on={!!image || !!description.trim()}>After launching you sign once, with no gas, to share the picture and links with everyone.</Check>

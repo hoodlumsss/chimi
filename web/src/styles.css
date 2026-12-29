@@ -6573,3 +6573,632 @@ html[data-intro="play"] .intro {
     animation: none;
   }
 }
+
+/*
+ * The launch form's fee bar (components/chimi/launch-options.tsx): the whole ETH fee as one bar that is also the
+ * control. The holders' part grows from the left as its edge is dragged; the creator's is what is left of their side;
+ * what nobody can move is hatched at the right.
+ */
+.fs {
+  --fs-holders: var(--color-indigo);
+  --fs-you: var(--color-gold);
+  --fs-burn: var(--color-ok);
+  --fs-chimi: color-mix(in oklab, var(--color-ok) 45%, var(--color-raise2));
+  --fs-platform: var(--color-edge);
+}
+.fs-heads {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 1rem;
+}
+.fs-head {
+  display: grid;
+  gap: 0.125rem;
+  min-width: 0;
+}
+.fs-head-you {
+  justify-items: end;
+  text-align: right;
+}
+.fs-cap {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.8125rem;
+  color: var(--color-muted);
+}
+.fs-dot {
+  display: inline-block;
+  flex-shrink: 0;
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 2px;
+}
+.fs-dot-holders {
+  background: var(--fs-holders);
+}
+.fs-dot-you {
+  background: var(--fs-you);
+}
+.fs-dot-burn {
+  background: var(--fs-burn);
+}
+.fs-dot-chimi {
+  background: var(--fs-chimi);
+}
+.fs-dot-platform {
+  background: var(--fs-platform);
+}
+.fs-num {
+  font-family: var(--font-num, inherit);
+  font-variant-numeric: tabular-nums;
+  font-size: 2.25rem;
+  line-height: 1.1;
+  font-weight: 600;
+  letter-spacing: -0.03em;
+}
+.fs-num-holders {
+  display: inline-flex;
+  align-items: baseline;
+  color: var(--fs-holders);
+  cursor: text;
+}
+.fs-num-holders input {
+  min-width: 1ch;
+  padding: 0;
+  border: 0;
+  border-bottom: 2px dashed color-mix(in oklab, var(--fs-holders) 45%, transparent);
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  outline: none;
+  transition: border-color 0.15s ease;
+}
+.fs-num-holders input:focus {
+  border-bottom-style: solid;
+  border-bottom-color: var(--fs-holders);
+}
+.fs-num-you {
+  color: var(--fs-you);
+}
+.fs-bar {
+  position: relative;
+  height: 3.25rem;
+  margin-top: 0.875rem;
+  cursor: ew-resize;
+  touch-action: pan-y;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.fs-track {
+  display: flex;
+  height: 100%;
+  overflow: hidden;
+  border-radius: 0.875rem;
+  background: var(--color-raise2);
+}
+.fs-seg {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  height: 100%;
+  overflow: hidden;
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  color: var(--color-bg);
+}
+.fs-holders {
+  background: var(--fs-holders);
+}
+.fs-you {
+  background: var(--fs-you);
+}
+.fs-burn {
+  background: var(--fs-burn);
+}
+.fs-chimi {
+  background: var(--fs-chimi);
+}
+.fs-platform {
+  background: var(--fs-platform);
+}
+/* The locked parts: side by side with a hairline between, hatched, and out of reach of the handle. */
+.fs-fixed {
+  position: relative;
+  display: flex;
+  gap: 2px;
+  height: 100%;
+  padding-left: 2px;
+  background: var(--color-bg);
+  cursor: not-allowed;
+  transition: width 0.2s ease;
+}
+.fs-fixed::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: repeating-linear-gradient(135deg, transparent 0 5px, color-mix(in oklab, var(--color-bg) 55%, transparent) 5px 7px);
+  pointer-events: none;
+}
+.fs-fixed-lock {
+  position: absolute;
+  top: 50%;
+  right: 0.5rem;
+  z-index: 1;
+  translate: 0 -50%;
+  color: var(--color-fg);
+  opacity: 0.8;
+}
+.fs-handle {
+  position: absolute;
+  top: -0.375rem;
+  bottom: -0.375rem;
+  width: 2.75rem;
+  translate: -50% 0;
+  display: grid;
+  place-items: center;
+  outline: none;
+  cursor: ew-resize;
+}
+.fs-handle i {
+  position: relative;
+  width: 0.5rem;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--color-fg);
+  box-shadow:
+    0 0 0 3px var(--color-raise),
+    0 6px 18px rgb(0 0 0 / 0.55);
+  transition: width 0.15s ease;
+}
+.fs-handle i::before {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 2px;
+  height: 0.875rem;
+  translate: -50% -50%;
+  border-radius: 2px;
+  background: color-mix(in oklab, var(--color-bg) 55%, transparent);
+}
+.fs-bar:hover .fs-handle i,
+.fs-handle:focus-visible i {
+  width: 0.625rem;
+}
+.fs-handle:focus-visible i {
+  box-shadow:
+    0 0 0 3px var(--color-raise),
+    0 0 0 5px var(--fs-holders);
+}
+.fs-scale {
+  display: flex;
+  margin-top: 0.5rem;
+  font-size: 0.6875rem;
+  color: var(--color-faint);
+}
+.fs-scale > span {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  transition: width 0.2s ease;
+}
+.fs-scale > span:first-child {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding-right: 0.5rem;
+}
+.fs-scale > span:first-child > span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.fs-scale > span:last-child {
+  text-align: right;
+}
+.fs-stances {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.5rem;
+  margin-top: 1rem;
+}
+@media (min-width: 640px) {
+  .fs-stances {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+.fs-stance {
+  display: grid;
+  gap: 0.125rem;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--color-line);
+  border-radius: 0.75rem;
+  background: var(--color-bg);
+  text-align: left;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  transition:
+    border-color 0.15s ease,
+    background-color 0.15s ease;
+}
+.fs-stance:hover {
+  border-color: var(--color-edge);
+}
+.fs-stance > .num {
+  font-size: 0.75rem;
+  font-weight: 500;
+  color: var(--color-muted);
+}
+.fs-stance > .num i {
+  font-style: normal;
+  color: var(--color-faint);
+}
+.fs-stance[aria-pressed="true"] {
+  border-color: color-mix(in oklab, var(--color-gold) 60%, transparent);
+  background: color-mix(in oklab, var(--color-gold) 10%, var(--color-bg));
+}
+.fs-say {
+  margin-top: 0.875rem;
+  font-size: 0.8125rem;
+  line-height: 1.5;
+  color: var(--color-muted);
+}
+.fs-say-warn {
+  color: var(--color-gold);
+}
+.fs-ledger {
+  width: 100%;
+  margin-top: 1rem;
+  border-collapse: collapse;
+  font-size: 0.8125rem;
+}
+.fs-ledger caption {
+  padding-bottom: 0.5rem;
+  text-align: left;
+  font-size: 0.75rem;
+  color: var(--color-faint);
+}
+.fs-ledger caption .num {
+  color: var(--color-muted);
+}
+.fs-ledger th,
+.fs-ledger td {
+  padding: 0.5rem 0;
+  border-top: 1px solid var(--color-line);
+  font-weight: 400;
+}
+.fs-ledger th {
+  text-align: left;
+  color: var(--color-muted);
+}
+.fs-ledger th > span {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+}
+.fs-ledger td {
+  width: 1%;
+  padding-left: 1rem;
+  text-align: right;
+  white-space: nowrap;
+}
+.fs-ledger td:nth-child(2) {
+  font-weight: 600;
+}
+.fs-ledger td:last-child {
+  color: var(--color-muted);
+}
+.fs-row-none {
+  opacity: 0.45;
+}
+.fs-lock {
+  display: inline-flex;
+  color: var(--color-faint);
+}
+.fs-switch {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.875rem;
+  width: 100%;
+  margin-top: 1rem;
+  padding: 0.875rem 1rem;
+  border: 1px solid var(--color-line);
+  border-radius: 1rem;
+  text-align: left;
+  transition: border-color 0.15s ease;
+}
+.fs-switch:hover {
+  border-color: var(--color-edge);
+}
+.fs-switch-track {
+  flex-shrink: 0;
+  width: 2.25rem;
+  height: 1.25rem;
+  margin-top: 0.125rem;
+  padding: 2px;
+  border-radius: 999px;
+  background: var(--color-edge);
+  transition: background-color 0.15s ease;
+}
+.fs-switch-track i {
+  display: block;
+  width: 1rem;
+  height: 1rem;
+  border-radius: 999px;
+  background: var(--color-fg);
+  transition: translate 0.15s ease;
+}
+.fs-switch[aria-checked="true"] .fs-switch-track {
+  background: var(--fs-burn);
+}
+.fs-switch[aria-checked="true"] .fs-switch-track i {
+  translate: 1rem 0;
+}
+.fs-switch-title {
+  display: block;
+  font-size: 0.9375rem;
+  font-weight: 600;
+}
+.fs-switch-body {
+  display: block;
+  margin-top: 0.125rem;
+  font-size: 0.8125rem;
+  line-height: 1.5;
+  color: var(--color-muted);
+}
+
+/*
+ * Anti-snipe on the launch form: a rail of times with Off as its first stop, and what a buy keeps at five moments of
+ * the fall, as glasses that fill.
+ */
+.sg-rail {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+}
+.sg-line {
+  position: absolute;
+  top: 0.875rem;
+  left: calc(100% / 14);
+  right: calc(100% / 14);
+  height: 2px;
+  border-radius: 2px;
+  background: var(--color-edge);
+}
+.sg-line i {
+  display: block;
+  width: calc(var(--sg-at) * 100%);
+  height: 100%;
+  border-radius: 2px;
+  background: var(--color-seal);
+  transition: width 0.2s ease;
+}
+.sg-stop {
+  position: relative;
+  display: grid;
+  justify-items: center;
+  gap: 0.375rem;
+  padding: 0.25rem 0 0.375rem;
+  border-radius: 0.625rem;
+  font-size: 0.75rem;
+  color: var(--color-muted);
+  outline: none;
+}
+.sg-stop i {
+  display: block;
+  box-sizing: content-box;
+  width: 0.5rem;
+  height: 0.5rem;
+  margin: 0.375rem 0;
+  border: 2px solid var(--color-edge);
+  border-radius: 999px;
+  background: var(--color-raise);
+  transition:
+    scale 0.15s ease,
+    background-color 0.15s ease,
+    border-color 0.15s ease;
+}
+.sg-stop:hover {
+  color: var(--color-fg);
+}
+.sg-stop:hover i {
+  border-color: var(--color-muted);
+}
+.sg-stop-in i {
+  border-color: var(--color-seal);
+  background: var(--color-seal);
+}
+.sg-stop[aria-checked="true"] {
+  color: var(--color-fg);
+  font-weight: 600;
+}
+.sg-stop[aria-checked="true"] i {
+  scale: 1.5;
+  border-color: var(--color-fg);
+  background: var(--color-seal);
+}
+.sg-stop:first-of-type[aria-checked="true"] i {
+  background: var(--color-raise2);
+}
+.sg-stop:focus-visible {
+  box-shadow: 0 0 0 2px var(--color-edge);
+}
+.sg-fall {
+  margin-top: 1.125rem;
+  padding: 1rem;
+  border: 1px solid var(--color-line);
+  border-radius: 1rem;
+  background: var(--color-bg);
+}
+.sg-fall-cap {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.75rem;
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+.sg-fall-cap span {
+  font-size: 0.75rem;
+  font-weight: 400;
+  color: var(--color-faint);
+}
+.sg-vessels {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 0.5rem;
+  margin-top: 0.75rem;
+}
+.sg-vessel {
+  display: grid;
+  justify-items: center;
+  gap: 0.375rem;
+  min-width: 0;
+}
+.sg-kept {
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+.sg-when {
+  font-size: 0.6875rem;
+  color: var(--color-faint);
+}
+/* A glass: the part that is burned is hatched in seal red, the part the buyer keeps fills from the bottom. */
+.sg-glass {
+  position: relative;
+  width: 100%;
+  height: 4.5rem;
+  overflow: hidden;
+  border-radius: 0.625rem;
+  background:
+    repeating-linear-gradient(135deg, transparent 0 5px, color-mix(in oklab, var(--color-seal) 30%, transparent) 5px 6px),
+    color-mix(in oklab, var(--color-seal) 12%, var(--color-raise));
+}
+.sg-glass i {
+  position: absolute;
+  inset: auto 0 0;
+  border-radius: 0.25rem 0.25rem 0 0;
+  background: var(--color-fg);
+  transition: height 0.25s ease;
+}
+.sg-vessel-full .sg-glass i {
+  border-radius: 0;
+  background: var(--color-ok);
+}
+.sg-vessel-full .sg-kept {
+  color: var(--color-ok);
+}
+.sg-say {
+  margin-top: 0.875rem;
+  font-size: 0.875rem;
+  line-height: 1.55;
+  color: var(--color-muted);
+}
+.sg-say b {
+  font-weight: 600;
+  color: var(--color-fg);
+}
+.sg-facts {
+  display: grid;
+  gap: 0.375rem;
+  margin-top: 0.75rem;
+  font-size: 0.8125rem;
+  color: var(--color-muted);
+}
+.sg-facts li {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  line-height: 1.45;
+}
+.sg-facts svg {
+  flex-shrink: 0;
+  width: 1rem;
+  height: 1rem;
+  margin-top: 0.0625rem;
+  padding: 0.1875rem;
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--color-ok) 15%, transparent);
+  color: var(--color-ok);
+}
+.sg-care {
+  margin-top: 0.75rem;
+  font-size: 0.75rem;
+  line-height: 1.5;
+  color: var(--color-gold);
+}
+.sg-off {
+  margin-top: 1rem;
+  font-size: 0.875rem;
+  color: var(--color-muted);
+}
+@media (prefers-reduced-motion: reduce) {
+  .fs-fixed,
+  .fs-scale > span,
+  .fs-handle i,
+  .sg-line i,
+  .sg-stop i,
+  .sg-glass i {
+    transition: none;
+  }
+}
+
+/* Anti-snipe over a Buy button (components/chimi/anti-snipe.tsx): what a buy keeps right now, filling as the fall ends. */
+.snipe-notice {
+  margin-top: 0.625rem;
+  padding: 0.75rem 0.875rem;
+  border: 1px solid color-mix(in oklab, var(--color-seal) 45%, transparent);
+  border-radius: 0.875rem;
+  background: color-mix(in oklab, var(--color-seal) 10%, transparent);
+  font-size: 0.8125rem;
+}
+.snipe-notice-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.75rem;
+  font-weight: 600;
+}
+.snipe-notice-top .num {
+  font-size: 0.9375rem;
+  color: var(--color-seal-hi);
+}
+.snipe-notice-bar {
+  display: block;
+  height: 0.375rem;
+  margin-top: 0.5rem;
+  overflow: hidden;
+  border-radius: 999px;
+  background:
+    repeating-linear-gradient(135deg, transparent 0 4px, color-mix(in oklab, var(--color-seal) 40%, transparent) 4px 5px),
+    color-mix(in oklab, var(--color-seal) 18%, var(--color-raise));
+}
+.snipe-notice-bar i {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--color-fg);
+  transition: width 1s linear;
+}
+.snipe-notice-body {
+  margin-top: 0.5rem;
+  line-height: 1.5;
+  color: color-mix(in oklab, var(--color-fg) 85%, transparent);
+}
+.snipe-notice-body b {
+  font-weight: 600;
+  color: var(--color-fg);
+}
+@media (prefers-reduced-motion: reduce) {
+  .snipe-notice-bar i {
+    transition: none;
+  }
+}

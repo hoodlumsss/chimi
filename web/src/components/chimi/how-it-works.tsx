@@ -13,7 +13,7 @@ const STEPS = [
   {
     icon: IconLock,
     title: "The pool locks",
-    text: "The whole supply opens in a Uniswap v3 pool against ETH. The launch liquidity is locked for 100 years.",
+    text: "The whole supply opens in one pool against ETH, and the launch liquidity is locked, so nobody can pull it.",
   },
   {
     icon: IconSwap,

@@ -25,6 +25,10 @@ export const factoryAbi = parseAbi([
   "function createTokenWithEthLocked(string name, string symbol, bool burnOwnCoin, uint64 lockCliff, uint64 lockVesting) payable returns (address token, uint256 lockId)",
   "function launch(string name, string symbol, bool burnOwnCoin, bool holderRewards) payable returns (address token)",
   "function launchLocked(string name, string symbol, bool burnOwnCoin, bool holderRewards, uint64 lockCliff, uint64 lockVesting) payable returns (address token, uint256 lockId)",
+  "struct Launch { string name; string symbol; bool burnOwnCoin; uint16 holderRewardBps; uint32 antiSnipeSeconds; uint64 lockCliff; uint64 lockVesting; }",
+  "function launchCoin(Launch p) payable returns (address token, uint256 lockId)",
+  "function maxHolderRewardBps(bool burnOwnCoin) view returns (uint16)",
+  "event AntiSnipeChoice(address indexed token, uint32 antiSnipeSeconds)",
   "event FeeChoice(address indexed token, bool burnsOwnCoin, address burner)",
   "event HolderRewardsChoice(address indexed token, address rewards, uint16 holderBps, uint16 burnBps)",
   "function allTokensLength() view returns (uint256)",
@@ -161,6 +165,14 @@ export const chimiCoinAbi = parseAbi([
   "event RewardsClaimed(address indexed holder, uint256 amount)",
 ]);
 
+/** Anti-snipe on a coin launched with it (contracts/src/ChimiCoinV2.sol). Older coins have none of these. */
+export const antiSnipeAbi = parseAbi([
+  "function ANTI_SNIPE_SECONDS() view returns (uint32)",
+  "function antiSnipeStart() view returns (uint40)",
+  "function antiSnipeBurned() view returns (uint256)",
+  "event AntiSnipeBurned(address indexed buyer, uint256 burned, uint256 kept)",
+]);
+
 export const coinBurnerAbi = parseAbi([
   "function pending() view returns (uint256)",
   "function totalSpent() view returns (uint256)",
@@ -187,6 +199,88 @@ export const positionManagerAbi = parseAbi([
   "function sweepToken(address token, uint256 amountMinimum, address recipient) payable",
   "function multicall(bytes[] data) payable returns (bytes[] results)",
 ]);
+
+/*
+ * Hook launches (../hooks): coins launched on Uniswap v4 through Chimi's own hook. There is no pool contract and no
+ * position id: a coin is known by its address, and its v4 pool by a key the launcher keeps.
+ */
+const POOL_KEY = "struct PoolKey { address currency0; address currency1; uint24 fee; int24 tickSpacing; address hooks; }";
+
+export const hookLauncherAbi = parseAbi([
+  POOL_KEY,
+  "struct Launch { address token; address creator; uint64 createdAt; uint16 creatorShareBps; uint256 startMcapWei; PoolKey key; string metadataURI; }",
+  "struct CreateParams { string name; string symbol; string metadataURI; uint256 startMcapWei; uint64 lockCliff; uint64 lockVesting; bool burnOwnCoin; uint16 holderRewardBps; uint32 antiSnipeSeconds; }",
+  "function create(CreateParams p) payable returns (address token)",
+  "function quoteLaunch(CreateParams p, address creator, uint256 firstBuyEth) view returns (address predictedToken, uint160 sqrtPriceX96, int24 startTick, uint256 firstBuyTokens)",
+  "function creationFee() view returns (uint256)",
+  "function windowDuration() view returns (uint64)",
+  "function windowMaxWalletBps() view returns (uint16)",
+  "function launchCount() view returns (uint256)",
+  "function tokensPage(uint256 offset, uint256 count) view returns (Launch[] page)",
+  "function getLaunch(address token) view returns (Launch l)",
+  "function poolIdOf(address token) view returns (bytes32)",
+  "function slot0Of(address token) view returns (uint160 sqrtPriceX96, int24 tick)",
+  "function reservesOf(address token) view returns (uint256 ethInPool, uint256 tokensInPool)",
+  "function liquidityOf(address token) view returns (uint128 liquidity)",
+  "function maxHolderRewardBps(bool burnOwnCoin) pure returns (uint16)",
+  "event TokenLaunched(address indexed token, address indexed creator, bytes32 indexed poolId, uint256 startMcapWei, uint16 creatorShareBps, uint16 burnBps, uint16 holderBps, uint32 antiSnipeSeconds, uint256 firstBuyEth, uint256 firstBuyTokens, string metadataURI)",
+  "error HolderShareTooHigh()",
+  "error LockTooLong()",
+  "error BadParams()",
+  "error McapOutOfRange()",
+  "error CreationFeeNotPaid()",
+]);
+
+export const hookRouterAbi = parseAbi([
+  "function buyExactIn(address token, uint256 minOut, address to, uint256 deadline) payable returns (uint256 out)",
+  "function sellExactIn(address token, uint256 amountIn, uint256 minOut, address to, uint256 deadline) returns (uint256 out)",
+  "function quoteBuyExactIn(address token, uint256 amountIn) returns (uint256 out)",
+  "function quoteSellExactIn(address token, uint256 amountIn) returns (uint256 out)",
+  "event ChimiSwap(address indexed token, address indexed trader, bool buy, uint256 amountIn, uint256 amountOut, uint160 sqrtPriceX96)",
+  "error Expired()",
+  "error TooLittleOut()",
+  "error MaxWalletExceeded()",
+]);
+
+/**
+ * A hook coin's first-minute wallet limit (ChimiToken.MaxWalletExceeded). Uniswap wraps the coin's refusal in an error
+ * of its own, so the limit is recognised by its selector wherever it sits in what the node sent back.
+ */
+export const WALLET_LIMIT_SELECTOR = "2ce93b59";
+
+export const hookAbi = parseAbi([
+  POOL_KEY,
+  "function hookFeeBps() view returns (uint16)",
+  "function poolFee() view returns (uint24)",
+  "function keeper() view returns (address)",
+  "function launchConfig(bytes32 poolId) view returns (address creator, uint16 creatorShareBps, bool exists, bool quoteIs0, uint16 burnBps, uint16 holderBps)",
+  "function antiSnipe(bytes32 poolId) view returns (uint40 start, uint32 duration)",
+  "function creatorFees(bytes32 poolId) view returns (uint256)",
+  "function holderFees(bytes32 poolId) view returns (uint256)",
+  "function snipeFees(bytes32 poolId) view returns (uint256)",
+  "function burnFees(bytes32 poolId) view returns (uint256)",
+  "function coinBurned(bytes32 poolId) view returns (uint256)",
+  "function holderRewardsSent(bytes32 poolId) view returns (uint256)",
+  "function protocolFees() view returns (uint256)",
+  "function flywheelFees() view returns (uint256)",
+  "function flywheelSent() view returns (uint256)",
+  "function claimCreatorFees(PoolKey key) returns (uint256 amount)",
+  "function claimProtocolFees() returns (uint256 amount)",
+  "function sendFlywheel() returns (uint256 amount)",
+  "function distributeHolderRewards(PoolKey key) returns (uint256 amount)",
+  "function buybackAndBurn(PoolKey key, uint256 amountIn, uint256 minOut) returns (uint256 burned)",
+  "event CreatorFeesClaimed(bytes32 indexed poolId, address indexed to, uint256 amount)",
+  "event PaidInEth(address indexed to, uint256 amount)",
+  "event CoinBurned(bytes32 indexed poolId, address indexed by, uint256 quoteIn, uint256 tokensBurned)",
+  "event SnipeFeeAccrued(bytes32 indexed poolId, uint256 amount)",
+]);
+
+export const hookLockerAbi = parseAbi([POOL_KEY, "function collectFees(PoolKey key) returns (uint256 quoteCollected, uint256 tokensBurned)"]);
+
+/** The fee tier a v4 pool with a hook-set fee carries in its key. */
+export const HOOK_POOL_FEE_FLAG = 0x800000;
+/** A hook coin's pool spacing (the launcher's constant). */
+export const HOOK_TICK_SPACING = 200;
 
 export const FULL_RANGE = { lower: -887200, upper: 887200 } as const;
 
@@ -238,7 +332,36 @@ export type Deployment = {
    * were upgraded.
    */
   ethPayouts?: { block: number };
+  /**
+   * The holders' share a creator picks and anti-snipe (the pad is ChimiPadV5; launches go through `launchCoin`).
+   * Absent until it's deployed. `coinCode` holds the coins' creation code for the pad.
+   */
+  launchOptions?: { coinCode: Address; block: number };
+  /**
+   * Hook launches (../hooks): Uniswap v4 with Chimi's own hook, where the fees and anti-snipe live. Its presence means
+   * new coins launch there (`launcher.create`) and trade through `router`; coins from before stay on their DEX.
+   * `poolManager` is Chimi's own copy of Uniswap v4's, and holds every hook coin's liquidity.
+   */
+  hooks?: { poolManager: Address; launcher: Address; hook: Address; router: Address; locker: Address; firstBuyLock: Address; coinFactory: Address; block: number };
 };
+
+/** A hook coin's v4 pool key, as the launcher made it: wrapped ETH and the coin in address order, the fee set by the hook. */
+export function hookPoolKey(d: Deployment, coin: { token: Address; tokenIs0: boolean }) {
+  if (!d.hooks) throw new Error("Hook launches aren't on this deployment.");
+  return {
+    currency0: coin.tokenIs0 ? coin.token : d.weth,
+    currency1: coin.tokenIs0 ? d.weth : coin.token,
+    fee: HOOK_POOL_FEE_FLAG,
+    tickSpacing: HOOK_TICK_SPACING,
+    hooks: d.hooks.hook,
+  } as const;
+}
+
+/** What a trade on a hook coin costs, in hundredths of a bip: the hook's 1% and the pool's 1%. */
+export const HOOK_COIN_FEE = 20_000;
+
+/** The hook launches in the deployment this build shipped with, for code that runs before the page has fetched its own. */
+export const BUNDLED_HOOKS = (bundledDeployment as unknown as Deployment).hooks;
 
 /** The DEXes, oldest first. A deployment from before the second one has just its first. */
 export function dexesOf(d: Deployment): Dex[] {

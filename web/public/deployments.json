@@ -35,6 +35,16 @@
   "ethPayouts": {
     "block": 45143928
   },
+  "hooks": {
+    "poolManager": "0x3Ce022Fc5Cf890bE5f4599325FcF4f1CA1805d80",
+    "launcher": "0x285a997CF637084fd955900Db06128f11ed4bABf",
+    "hook": "0x7A6Fa99DF0a5827ea182671c2AF0Aa82c727a2cc",
+    "router": "0x08534f390CE0d96F392B6199Ab3166ba1c6a278a",
+    "locker": "0x288c20240bf4Ba2DD632882a855062128687d8e5",
+    "firstBuyLock": "0xDc691397c1037DC20E4Ec60339F482edA6F570B3",
+    "coinFactory": "0xbB7123310f9ab573BEB5aBC4535Db801d58106b9",
+    "block": 45181599
+  },
   "tips": {
     "address": "0x5C3bec28e876bC41a36f5fb2CEB4bf18703E0bAC",
     "block": 41794146

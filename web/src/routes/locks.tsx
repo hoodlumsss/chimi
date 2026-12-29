@@ -1,7 +1,7 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useMemo, useState } from "react";
 import { lockTokens, unlockedAt } from "@/lib/chimi/creator-lock-rules";
-import { useAllLocks } from "@/lib/chimi/creator-lock";
+import { lockKey, useAllLocks } from "@/lib/chimi/creator-lock";
 import { useTokenImages } from "@/lib/chimi/token-image";
 import { LockRow } from "@/components/chimi/creator-lock";
 import { IconLock, IconPlus } from "@/components/chimi/icons";
@@ -95,7 +95,7 @@ function LocksPage() {
                 {list.map((l) => {
                   const coin = byToken.get(l.token);
                   return (
-                    <li key={l.id.toString()} className="card flex gap-4 p-5">
+                    <li key={lockKey(l)} className="card flex gap-4 p-5">
                       <Link to="/coin/$address" params={{ address: l.token }} className="shrink-0" aria-label={coin?.name ?? l.token}>
                         <TokenLogo symbol={coin?.symbol ?? "?"} image={images[l.token]} size={44} />
                       </Link>

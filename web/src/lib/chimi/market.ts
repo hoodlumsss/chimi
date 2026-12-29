@@ -1,5 +1,5 @@
-import { decodeEventLog, formatEther, pad, parseAbiItem, toEventSelector, zeroAddress, type Address } from "viem";
-import { POOL_FEE, dexesOf, erc20Abi, factoryAbi, giwaChain, isDeployed, poolAbi, type Deployment } from "@/lib/chimi/chain";
+import { decodeEventLog, formatEther, getAbiItem, pad, parseAbiItem, toEventSelector, zeroAddress, type Address, type Hex } from "viem";
+import { BUNDLED_HOOKS, HOOK_COIN_FEE, POOL_FEE, dexesOf, erc20Abi, factoryAbi, hookLauncherAbi, hookRouterAbi, isDeployed, poolAbi, type Deployment } from "@/lib/chimi/chain";
 import { publicClient } from "@/lib/chimi/client";
 import { readExplorerLogs, type ExplorerLog } from "@/lib/chimi/explorer";
 import { markListed, markReceived, readReceived } from "@/lib/chimi/received";
@@ -20,8 +20,22 @@ export type Coin = {
   fee?: number;
   /** The Uniswap v3 factory that made the pool: which of Chimi's DEXes the coin trades on (`dexOf` in chain.ts). */
   uniFactory?: Address;
+  /**
+   * Set on a hook coin (Uniswap v4 through Chimi's hook): its v4 pool id. A hook coin has no pool contract and no
+   * position id, so `pool` is the coin's own address: that is what its trades and its numbers are filed under.
+   * Check `isHookCoin` before using `pool` as a contract, or `dexOf` for its router and locker.
+   */
+  poolId?: Hex;
+  /** When it launched (unix seconds), where the chain keeps it (hook coins). */
+  launchedAt?: number;
   preview?: boolean;
 };
+
+/** A coin launched on Uniswap v4 through Chimi's hook, not on one of the v3 DEXes. */
+export const isHookCoin = (coin: { poolId?: Hex } | null | undefined): coin is { poolId: Hex } => !!coin?.poolId;
+
+/** Where a coin's liquidity sits: its pool, or for a hook coin the v4 PoolManager that holds every hook coin's. */
+export const poolHolder = (dep: Deployment, coin: Pick<Coin, "pool" | "poolId">): Address => (isHookCoin(coin) && dep.hooks ? dep.hooks.poolManager : coin.pool);
 
 /** "1%", "0.3%", "0.05%" from a v3 fee tier. */
 export function feeLabel(fee: number = POOL_FEE) {
@@ -74,11 +88,36 @@ let creatorLock: string | undefined;
 let passers = new Set<string>();
 const creatorOfPool = new Map<string, Address>();
 
-function noteCreators(dep: Deployment, coins: Pick<Coin, "pool" | "creator">[]) {
+/*
+ * Hook coins trade through one router, which says who traded in its own event, so their trades are read from it and
+ * not from a pool. Which pools are hook coins is noted as coins load; a pool given with its coin's address says so
+ * itself (the two are the same), so a list that was kept from an earlier visit still reads right.
+ */
+let hooks: Deployment["hooks"] = BUNDLED_HOOKS;
+const hookPools = new Set<string>();
+
+function noteCreators(dep: Deployment, coins: Pick<Coin, "pool" | "creator" | "poolId">[]) {
   creatorLock = dep.creatorLock?.address.toLowerCase();
   passers = new Set(dexesOf(dep).flatMap((d) => [d.swapRouter.toLowerCase(), d.positionManager.toLowerCase()]));
   if (creatorLock) passers.add(creatorLock);
-  for (const c of coins) creatorOfPool.set(c.pool.toLowerCase(), c.creator);
+  if (dep.hooks) hooks = dep.hooks;
+  for (const c of coins) {
+    creatorOfPool.set(c.pool.toLowerCase(), c.creator);
+    if (c.poolId) hookPools.add(c.pool.toLowerCase());
+  }
+}
+
+const isHookPool = (p: { pool: string; token?: string }) => hookPools.has(p.pool.toLowerCase()) || (!!p.token && p.token.toLowerCase() === p.pool.toLowerCase());
+
+/** The launcher to ask about a pool, when the pool is a hook coin (its own address) seen on this visit. */
+export const hookLauncherOf = (pool: string): Address | undefined => (hooks && hookPools.has(pool.toLowerCase()) ? hooks.launcher : undefined);
+
+/** Splits pools into the ones read from their own Swap logs and the hook coins read from the router. */
+function byKind<P extends { pool: Address; token?: Address }>(pools: P[]): { v3: P[]; hook: P[] } {
+  const v3: P[] = [];
+  const hook: P[] = [];
+  for (const p of pools) (hooks && isHookPool(p) ? hook : v3).push(p);
+  return { v3, hook };
 }
 
 /** The trader a swap names: its recipient, or the coin's creator when the recipient is the creator lock. */
@@ -134,9 +173,55 @@ export async function loadCoins(dep: Deployment): Promise<Coin[]> {
       }
     }),
   );
-  const coins = found.filter((coin): coin is Coin => coin !== null).reverse();
+  // Newest first. Hook coins come after every coin of the first pad: launches moved there when they were switched on.
+  const coins = [...(await loadHookCoins(dep).catch(() => [])), ...found.filter((coin): coin is Coin => coin !== null).reverse()];
   noteCreators(dep, coins);
   return coins;
+}
+
+type HookLaunch = { token: Address; creator: Address; createdAt: bigint; key: { currency0: Address } };
+
+/** One hook coin from the launcher's record of it. `pool` is the coin's own address (see `Coin.poolId`). */
+async function hookCoin(dep: Deployment, launch: HookLaunch): Promise<Coin> {
+  const launcher = dep.hooks!.launcher;
+  const token = launch.token;
+  const [name, symbol, poolId, slot0, reserves] = await Promise.all([
+    publicClient.readContract({ address: token, abi: erc20Abi, functionName: "name" }),
+    publicClient.readContract({ address: token, abi: erc20Abi, functionName: "symbol" }),
+    publicClient.readContract({ address: launcher, abi: hookLauncherAbi, functionName: "poolIdOf", args: [token] }),
+    publicClient.readContract({ address: launcher, abi: hookLauncherAbi, functionName: "slot0Of", args: [token] }),
+    publicClient.readContract({ address: launcher, abi: hookLauncherAbi, functionName: "reservesOf", args: [token] }).catch(() => [0n, 0n] as const),
+  ]);
+  return {
+    token,
+    name,
+    symbol,
+    pool: token,
+    creator: launch.creator,
+    sqrtPriceX96: slot0[0],
+    tokenIs0: launch.key.currency0.toLowerCase() === token.toLowerCase(),
+    // Coins still in the pool: nonzero for as long as there is anything to buy.
+    liquidity: reserves[1],
+    fee: HOOK_COIN_FEE,
+    poolId,
+    launchedAt: Number(launch.createdAt),
+  };
+}
+
+const HOOK_PAGE = 200;
+
+/** Every hook coin, newest first. Empty where hook launches aren't deployed. */
+async function loadHookCoins(dep: Deployment): Promise<Coin[]> {
+  if (!dep.hooks) return [];
+  const launcher = dep.hooks.launcher;
+  const count = Number(await publicClient.readContract({ address: launcher, abi: hookLauncherAbi, functionName: "launchCount" }));
+  const pages = await Promise.all(
+    Array.from({ length: Math.ceil(count / HOOK_PAGE) }, (_, i) =>
+      publicClient.readContract({ address: launcher, abi: hookLauncherAbi, functionName: "tokensPage", args: [BigInt(i * HOOK_PAGE), BigInt(HOOK_PAGE)] }),
+    ),
+  );
+  const found = await Promise.all(pages.flat().map((launch) => hookCoin(dep, launch).catch(() => null)));
+  return found.filter((coin): coin is Coin => coin !== null).reverse();
 }
 
 export async function loadCoin(dep: Deployment, token: Address): Promise<Coin | null> {
@@ -147,7 +232,15 @@ export async function loadCoin(dep: Deployment, token: Address): Promise<Coin | 
     functionName: "getPool",
     args: [token],
   });
-  if (pool.uniPool === zeroAddress) return null;
+  if (pool.uniPool === zeroAddress) {
+    if (!dep.hooks) return null;
+    // Not one of the first pad's: a hook coin, if the launcher knows it (it reverts for any other address).
+    const launch = await publicClient.readContract({ address: dep.hooks.launcher, abi: hookLauncherAbi, functionName: "getLaunch", args: [token] }).catch(() => null);
+    if (!launch || launch.token === zeroAddress) return null;
+    const coin = await hookCoin(dep, launch);
+    noteCreators(dep, [coin]);
+    return coin;
+  }
   noteCreators(dep, [{ pool: pool.uniPool, creator: pool.creator }]);
   const [name, symbol, token0, slot0, fee, uniFactory] = await Promise.all([
     publicClient.readContract({ address: token, abi: erc20Abi, functionName: "name" }),
@@ -327,6 +420,56 @@ function toSwap(log: SwapLog, tokenIs0: boolean, head: { number: bigint; time: n
   };
 }
 
+const chimiSwapEvent = getAbiItem({ abi: hookRouterAbi, name: "ChimiSwap" });
+const CHIMI_SWAP_TOPIC = toEventSelector(chimiSwapEvent);
+
+type HookSwapArgs = { token?: Address; trader?: Address; buy?: boolean; amountIn?: bigint; amountOut?: bigint; sqrtPriceX96?: bigint };
+
+/**
+ * One trade of a hook coin, from the router's own event. It names the trader itself (the launcher, when it made a
+ * creator's first buy for them), and its amounts are what the trader paid and got, every fee included.
+ */
+function toHookSwap(args: HookSwapArgs, at: { tx: `0x${string}`; index: number; block: bigint; time: number }): PoolSwap {
+  const token = (args.token ?? zeroAddress).toLowerCase();
+  const trader = args.trader ?? zeroAddress;
+  const buy = !!args.buy;
+  return {
+    tx: at.tx,
+    block: at.block,
+    index: at.index,
+    time: at.time,
+    recipient: hooks && trader.toLowerCase() === hooks.launcher.toLowerCase() ? (creatorOfPool.get(token) ?? trader) : trader,
+    buy,
+    tokenAmount: (buy ? args.amountOut : args.amountIn) ?? 0n,
+    ethAmount: (buy ? args.amountIn : args.amountOut) ?? 0n,
+    sqrtPriceX96: args.sqrtPriceX96 ?? 0n,
+  };
+}
+
+const inGroups = <T,>(list: T[], size: number): T[][] => Array.from({ length: Math.ceil(list.length / size) }, (_, i) => list.slice(i * size, (i + 1) * size));
+
+/** The router's trade logs for these hook coins between two blocks, in as few requests as the coins fit in. */
+async function hookSwapLogs(tokens: Address[], fromBlock: bigint, toBlock: bigint) {
+  if (!hooks || tokens.length === 0) return [];
+  const router = hooks.router;
+  const pages = await Promise.all(
+    inGroups(tokens, 300).map((group) => logLane(() => publicClient.getLogs({ address: router, event: chimiSwapEvent, args: { token: group }, fromBlock, toBlock }))),
+  );
+  return pages.flat();
+}
+
+/** Files hook-coin trade logs under their coin, oldest read first; a log already seen is skipped. */
+function fileHookSwaps(logs: Awaited<ReturnType<typeof hookSwapLogs>>, out: Map<string, PoolSwap[]>, head: { number: bigint; time: number }, fallbackBlock: bigint, seen?: Set<string>) {
+  for (const log of logs) {
+    const key = `${log.transactionHash}:${log.logIndex}`;
+    const rows = log.args.token && out.get(log.args.token.toLowerCase());
+    if (!rows || seen?.has(key)) continue;
+    seen?.add(key);
+    const block = log.blockNumber ?? fallbackBlock;
+    rows.push(toHookSwap(log.args, { tx: log.transactionHash ?? "0x", index: Number(log.logIndex ?? 0), block, time: head.time - Number(head.number - block) }));
+  }
+}
+
 export async function loadSwaps(pool: Address, tokenIs0: boolean, token?: Address): Promise<PoolSwap[]> {
   return (await loadSwapsFor([{ pool, tokenIs0, token }])).get(pool.toLowerCase()) ?? [];
 }
@@ -352,16 +495,22 @@ export async function loadSwapsThrough(pools: PoolRef[]): Promise<{ byPool: Map<
   const tokens = new Map(pools.map((p) => [p.pool.toLowerCase(), p.token]));
   const head = { number: latest.number, time: Number(latest.timestamp) };
   const spans = logSpans(latest.number, 10);
-  const addresses = [...out.keys()] as Address[];
-  const groups = Array.from({ length: Math.ceil(addresses.length / 300) }, (_, i) => addresses.slice(i * 300, (i + 1) * 300));
-  const pages = await Promise.all(
-    spans.flatMap((span) =>
-      groups.map((address) =>
-        logLane(async () => ({ span, logs: await publicClient.getLogs({ address, event: swapEvent, fromBlock: span.from, toBlock: span.to }) })),
+  const kinds = byKind(pools);
+  const addresses = kinds.v3.map((p) => p.pool.toLowerCase()) as Address[];
+  const groups = inGroups(addresses, 300);
+  const hookTokens = kinds.hook.map((p) => p.pool);
+  const [pages, hookPages] = await Promise.all([
+    Promise.all(
+      spans.flatMap((span) =>
+        groups.map((address) =>
+          logLane(async () => ({ span, logs: await publicClient.getLogs({ address, event: swapEvent, fromBlock: span.from, toBlock: span.to }) })),
+        ),
       ),
     ),
-  );
+    Promise.all(spans.map(async (span) => ({ span, logs: await hookSwapLogs(hookTokens, span.from, span.to) }))),
+  ]);
   const seen = new Set<string>();
+  for (const { span, logs } of hookPages) fileHookSwaps(logs, out, head, span.to, seen);
   const unnamed = new Map<bigint, Unnamed[]>();
   const paid: PoolSwap[] = [];
   for (const { span, logs } of pages) {
@@ -398,9 +547,13 @@ export async function loadSwapsSince(pools: PoolRef[], since: bigint): Promise<{
   const side = new Map(pools.map((p) => [p.pool.toLowerCase(), p.tokenIs0]));
   const tokens = new Map(pools.map((p) => [p.pool.toLowerCase(), p.token]));
   const head = { number: latest.number, time: Number(latest.timestamp) };
-  const addresses = [...out.keys()] as Address[];
-  const groups = Array.from({ length: Math.ceil(addresses.length / 300) }, (_, i) => addresses.slice(i * 300, (i + 1) * 300));
-  const pages = await Promise.all(groups.map((address) => logLane(() => publicClient.getLogs({ address, event: swapEvent, fromBlock: since + 1n, toBlock: latest.number }))));
+  const kinds = byKind(pools);
+  const groups = inGroups(kinds.v3.map((p) => p.pool.toLowerCase()) as Address[], 300);
+  const [pages, hookLogs] = await Promise.all([
+    Promise.all(groups.map((address) => logLane(() => publicClient.getLogs({ address, event: swapEvent, fromBlock: since + 1n, toBlock: latest.number })))),
+    hookSwapLogs(kinds.hook.map((p) => p.pool), since + 1n, latest.number),
+  ]);
+  fileHookSwaps(hookLogs, out, head, latest.number);
   const unnamed: Unnamed[] = [];
   const paid: PoolSwap[] = [];
   for (const log of pages.flat()) {
@@ -443,9 +596,9 @@ const TRANSFER_TOPIC = toEventSelector(transferEvent);
 /** A custom RPC means a fork or a private node, whose blocks the public explorer has never seen. */
 const EXPLORER_KNOWS_CHAIN = !import.meta.env.VITE_GIWA_RPC;
 
-async function explorerLogs(address: Address, topic0: `0x${string}`, fromBlock: bigint, toBlock: bigint, topic2?: `0x${string}`): Promise<ExplorerLog[]> {
+async function explorerLogs(address: Address, topic0: `0x${string}`, fromBlock: bigint, toBlock: bigint, topic2?: `0x${string}`, topic1?: `0x${string}`): Promise<ExplorerLog[]> {
   if (!EXPLORER_KNOWS_CHAIN) throw new Error("explorer unavailable on a custom RPC");
-  return readExplorerLogs(address, topic0, fromBlock, toBlock, topic2);
+  return readExplorerLogs(address, topic0, fromBlock, toBlock, topic2, topic1);
 }
 
 /** The block `seconds` ago, estimated from the chain's recent pace, with a little slack. */
@@ -469,10 +622,20 @@ async function sellersFromExplorer(unnamed: Unnamed[], pool: Address, token: Add
 const hexNumber = (hex: string | undefined) => (hex && hex !== "0x" ? Number(BigInt(hex)) : 0);
 
 /** A pool's swaps between two blocks, oldest first, with the sales and buys whose wallet still has to be looked up. */
-async function swapsFromExplorer(pool: Address, tokenIs0: boolean, fromBlock: bigint, toBlock: bigint) {
+async function swapsFromExplorer(pool: Address, tokenIs0: boolean, fromBlock: bigint, toBlock: bigint, token?: Address) {
   const swaps: PoolSwap[] = [];
   const unnamed: Unnamed[] = [];
   const paid: PoolSwap[] = [];
+  if (hooks && isHookPool({ pool, token })) {
+    // A hook coin: the router's logs for this coin (topic 1). They name the trader, so nobody has to be looked up.
+    for (const log of await explorerLogs(hooks.router, CHIMI_SWAP_TOPIC, fromBlock, toBlock, undefined, pad(pool).toLowerCase() as `0x${string}`)) {
+      const topics = log.topics.filter((t): t is `0x${string}` => Boolean(t));
+      const decoded = decodeEventLog({ abi: [chimiSwapEvent], data: log.data, topics: topics as [`0x${string}`, ...`0x${string}`[]] });
+      swaps.push(toHookSwap(decoded.args, { tx: log.transactionHash, index: hexNumber(log.logIndex), block: BigInt(log.blockNumber), time: Number(BigInt(log.timeStamp)) }));
+    }
+    swaps.sort(bySwapOrder);
+    return { swaps, unnamed, paid };
+  }
   for (const log of await explorerLogs(pool, SWAP_TOPIC, fromBlock, toBlock)) {
     const topics = log.topics.filter((t): t is `0x${string}` => Boolean(t));
     const decoded = decodeEventLog({ abi: [swapEvent], data: log.data, topics: topics as [`0x${string}`, ...`0x${string}`[]] });
@@ -507,7 +670,7 @@ export async function loadSwapWindow(pool: Address, tokenIs0: boolean, seconds: 
   const latest = await publicClient.getBlock();
   const now = Number(latest.timestamp);
   try {
-    const { swaps, unnamed, paid } = await swapsFromExplorer(pool, tokenIs0, await blockSecondsAgo(latest, seconds), latest.number);
+    const { swaps, unnamed, paid } = await swapsFromExplorer(pool, tokenIs0, await blockSecondsAgo(latest, seconds), latest.number, token);
     await Promise.all([unnamed.length > 0 && sellersFromExplorer(unnamed, pool, token).catch(() => undefined), markListed(paid)]);
     return { swaps, coveredFrom: now - seconds, source: "explorer" };
   } catch {
@@ -523,14 +686,14 @@ export async function loadSwapWindow(pool: Address, tokenIs0: boolean, seconds: 
  * the explorer answers for it, so one busy pool doesn't hold up the rest; a pool it can't answer for lands as undefined.
  * Nobody's wallet is looked up, so a sale through the router still shows the router's address.
  */
-export async function loadTradesOf(pools: Pick<PoolRef, "pool" | "tokenIs0">[], seconds: number, land: (pool: string, swaps: PoolSwap[] | undefined) => void): Promise<void> {
+export async function loadTradesOf(pools: Pick<PoolRef, "pool" | "tokenIs0" | "token">[], seconds: number, land: (pool: string, swaps: PoolSwap[] | undefined) => void): Promise<void> {
   const range = await (async () => {
     const latest = await publicClient.getBlock();
     return { from: await blockSecondsAgo(latest, seconds), to: latest.number };
   })().catch(() => undefined);
   await Promise.all(
-    pools.map(async ({ pool, tokenIs0 }) => {
-      const read = range && (await swapsFromExplorer(pool, tokenIs0, range.from, range.to).catch(() => undefined));
+    pools.map(async ({ pool, tokenIs0, token }) => {
+      const read = range && (await swapsFromExplorer(pool, tokenIs0, range.from, range.to, token).catch(() => undefined));
       land(pool.toLowerCase(), read?.swaps);
     }),
   );
@@ -545,8 +708,31 @@ export type LaunchWindow = {
 
 const CREATED_TOPIC = toEventSelector(createdEvent);
 
+/** Hook coins launched since `from` (unix seconds). The launcher keeps each launch's time, so no logs are read. */
+async function hookLaunchesSince(from: number): Promise<Launch[]> {
+  if (!hooks) return [];
+  const launcher = hooks.launcher;
+  const count = Number(await publicClient.readContract({ address: launcher, abi: hookLauncherAbi, functionName: "launchCount" }));
+  const pages = await Promise.all(
+    Array.from({ length: Math.ceil(count / HOOK_PAGE) }, (_, i) =>
+      publicClient.readContract({ address: launcher, abi: hookLauncherAbi, functionName: "tokensPage", args: [BigInt(i * HOOK_PAGE), BigInt(HOOK_PAGE)] }),
+    ),
+  );
+  return pages
+    .flat()
+    .map((l) => ({ token: l.token, pool: l.token, time: Number(l.createdAt) }))
+    .filter((l) => l.time >= from);
+}
+
 /** Coins launched in the last `seconds`, from the explorer, falling back to the RPC's shorter reach. */
 export async function loadLaunchWindow(factory: Address, seconds: number): Promise<LaunchWindow> {
+  const [window, fromHooks] = await Promise.all([padLaunchWindow(factory, seconds), hookLaunchesSince(Math.floor(Date.now() / 1000) - seconds - 600).catch(() => [])]);
+  const launches = [...window.launches, ...fromHooks.filter((l) => l.time >= window.coveredFrom)].sort((a, b) => a.time - b.time);
+  return { ...window, launches };
+}
+
+/** The first pad's launches in the last `seconds`. */
+async function padLaunchWindow(factory: Address, seconds: number): Promise<LaunchWindow> {
   const latest = await publicClient.getBlock();
   const now = Number(latest.timestamp);
   try {

@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
 import { zeroAddress, type Address } from "viem";
-import { burnerAbi, chimiCoinAbi, coinBurnerAbi, coinRewardsAbi, dexOf, dexesOf, holderRewardsAbi, launchDex, lockerAbi, type Deployment } from "@/lib/chimi/chain";
+import { HOOK_COIN_FEE, burnerAbi, chimiCoinAbi, coinBurnerAbi, coinRewardsAbi, dexOf, dexesOf, hookAbi, holderRewardsAbi, launchDex, lockerAbi, type Deployment } from "@/lib/chimi/chain";
 import { publicClient } from "@/lib/chimi/client";
-import { BURNS_ITSELF, FIRST_DEX, PLAIN, WITH_FLYWHEEL, choiceShares, splitFromLock, type FeeSplit } from "@/lib/chimi/fee-rules";
+import { BURNS_ITSELF, CHIMI_BURN_BPS, FIRST_DEX, OWN_BURN_BPS, PLAIN, WITH_FLYWHEEL, choiceShares, launchShares, splitFromLock, type FeeSplit } from "@/lib/chimi/fee-rules";
 
 export { bpsLabel, splitLine, type FeeSplit } from "@/lib/chimi/fee-rules";
 
@@ -11,17 +11,29 @@ export { bpsLabel, splitLine, type FeeSplit } from "@/lib/chimi/fee-rules";
  * lock: `readSplit` reads it; `splitFor` is the split a coin launched now would get.
  */
 
+/** Whether new coins launch on Uniswap v4 through Chimi's hook (../hooks). Everything below is then on offer. */
+export const hasHookLaunches = (d: Deployment) => !!d.hooks;
+
 /** Whether launches offer the choice to burn the coin with part of its fees. */
-export const hasFeeChoice = (d: Deployment) => !!d.burner;
+export const hasFeeChoice = (d: Deployment) => !!d.burner || hasHookLaunches(d);
 
 /** Whether launches offer "Rewards to holders" (the pad is ChimiPadV4). */
-export const hasHolderRewards = (d: Deployment) => !!d.holderRewards;
+export const hasHolderRewards = (d: Deployment) => !!d.holderRewards || hasHookLaunches(d);
+
+/** Whether a creator picks the holders' share and an anti-snipe time (hook launches, or the pad is ChimiPadV5). */
+export const hasLaunchOptions = (d: Deployment) => hasHookLaunches(d) || (!!d.launchOptions && !!d.holderRewards);
+
+/** The holders' share the launch form starts on: what the old "Rewards to holders" box gave. */
+export const DEFAULT_HOLDER_BPS = OWN_BURN_BPS;
 
 /** The split of a coin launched now. With the fee choice, `burnOwnCoin` and `holderRewards` pick which (both ticked
- *  by default). */
-export function splitFor(d: Deployment, burnOwnCoin = true, holderRewards = true): FeeSplit {
+ *  by default); where the creator picks the holders' share, `holderRewards` is that share in basis points. */
+export function splitFor(d: Deployment, burnOwnCoin = true, holderRewards: boolean | number = true): FeeSplit {
+  if (hasHookLaunches(d)) return { fee: HOOK_COIN_FEE, ...launchShares(burnOwnCoin, holderRewards === true ? DEFAULT_HOLDER_BPS : holderRewards === false ? 0 : holderRewards) };
   const dex = launchDex(d);
   const fee = dex.fee;
+  if (hasLaunchOptions(d)) return { fee, ...launchShares(burnOwnCoin, holderRewards === true ? DEFAULT_HOLDER_BPS : holderRewards === false ? 0 : holderRewards) };
+  if (typeof holderRewards === "number") holderRewards = holderRewards > 0;
   if (hasHolderRewards(d)) return { fee, ...choiceShares(burnOwnCoin, holderRewards) };
   if (hasFeeChoice(d)) return { fee, ...(burnOwnCoin ? BURNS_ITSELF : PLAIN) };
   const later = !!d.flywheel && dexesOf(d).indexOf(dex) > 0;
@@ -37,8 +49,13 @@ export async function readRewards(d: Deployment, token: Address): Promise<{ addr
   return { address, burnBps };
 }
 
-/** A coin's split, read from its lock. */
-export async function readSplit(d: Deployment, coin: { token?: Address; positionId?: bigint; uniFactory?: Address; fee?: number }): Promise<FeeSplit> {
+/** A coin's split, read from its lock (for a hook coin, from the hook, which keeps it per pool). */
+export async function readSplit(d: Deployment, coin: { token?: Address; positionId?: bigint; uniFactory?: Address; fee?: number; poolId?: `0x${string}` }): Promise<FeeSplit> {
+  if (coin.poolId && d.hooks) {
+    const [, creatorBps, , , ownBurnBps, coinHoldersBps] = await publicClient.readContract({ address: d.hooks.hook, abi: hookAbi, functionName: "launchConfig", args: [coin.poolId] });
+    // The hook gives the CHIMI burn its 5% and the platform whatever the other shares leave: 15%.
+    return { fee: HOOK_COIN_FEE, creatorBps, platformBps: 10_000 - creatorBps - ownBurnBps - coinHoldersBps - CHIMI_BURN_BPS, ownBurnBps, chimiBurnBps: CHIMI_BURN_BPS, holdersBps: 0, coinHoldersBps };
+  }
   const dex = dexOf(d, coin);
   const fee = coin.fee ?? dex.fee;
   if (coin.positionId === undefined) return { fee, ...FIRST_DEX };
@@ -66,7 +83,7 @@ export type CoinFees = {
 };
 
 /** A coin's split as its lock has it, and what its own burn has done so far. Null until read. */
-export function useCoinFees(d: Deployment | null | undefined, coin: { token: Address; positionId?: bigint; uniFactory?: Address; fee?: number; preview?: boolean } | null) {
+export function useCoinFees(d: Deployment | null | undefined, coin: { token: Address; positionId?: bigint; uniFactory?: Address; fee?: number; preview?: boolean; poolId?: `0x${string}` } | null) {
   const [state, setState] = useState<CoinFees | null>(null);
   const token = coin?.token;
   useEffect(() => {
@@ -75,6 +92,22 @@ export function useCoinFees(d: Deployment | null | undefined, coin: { token: Add
     let off = false;
     void (async () => {
       const split = await readSplit(d, coin);
+      if (coin.poolId && d.hooks) {
+        // A hook coin: the hook does the coin's burn and holds the holders' ETH until it is passed to the coin.
+        const base = { address: d.hooks.hook, abi: hookAbi, args: [coin.poolId] } as const;
+        const [burned, pending, holders, held, shared] = await Promise.all([
+          publicClient.readContract({ ...base, functionName: "coinBurned" }),
+          publicClient.readContract({ ...base, functionName: "burnFees" }),
+          publicClient.readContract({ ...base, functionName: "holderFees" }),
+          publicClient.readContract({ ...base, functionName: "snipeFees" }),
+          publicClient.readContract({ address: coin.token, abi: chimiCoinAbi, functionName: "totalRewardsDistributed" }),
+        ]);
+        const hookBurn = split.ownBurnBps ? { burner: d.hooks.hook, burned, spent: 0n, pending } : undefined;
+        // Early-buy (anti-snipe) fees go to holders too, whatever the coin's holders' share is.
+        const hookRewards = split.coinHoldersBps || held > 0n || shared > 0n ? { address: d.hooks.hook, shared, waiting: holders + held } : undefined;
+        if (!off) setState({ split, burn: hookBurn, rewards: hookRewards });
+        return;
+      }
       let burn: CoinFees["burn"];
       if (split.ownBurnBps && d.burner) {
         const burner = await publicClient.readContract({ address: d.burner.address, abi: burnerAbi, functionName: "burnerOf", args: [coin.token] });
@@ -104,6 +137,6 @@ export function useCoinFees(d: Deployment | null | undefined, coin: { token: Add
     return () => {
       off = true;
     };
-  }, [d?.factory, d?.burner?.address, d?.holderRewards?.address, token, coin?.positionId, coin?.uniFactory]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [d?.factory, d?.burner?.address, d?.holderRewards?.address, d?.hooks?.hook, token, coin?.positionId, coin?.uniFactory, coin?.poolId]); // eslint-disable-line react-hooks/exhaustive-deps
   return state;
 }

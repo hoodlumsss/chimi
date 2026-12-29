@@ -5,7 +5,7 @@ import { erc20Abi, giwaChain } from "@/lib/chimi/chain";
 import { publicClient } from "@/lib/chimi/client";
 import { ago, compactCount, ethText } from "@/lib/chimi/format";
 import { fetchSwaps, useEthUsd, useSwaps } from "@/lib/chimi/live";
-import { feeLabel, fmt, loadCoin, shortAddr, wethPerToken, type Coin, type PoolSwap } from "@/lib/chimi/market";
+import { feeLabel, fmt, isHookCoin, loadCoin, shortAddr, wethPerToken, type Coin, type PoolSwap } from "@/lib/chimi/market";
 import { usePoolPrice } from "@/lib/chimi/quote";
 import { useTokenProfile } from "@/lib/chimi/token-image";
 import { tickFromSqrtPriceX96, tokensPerEthFromTick } from "@/lib/chimi/range";
@@ -29,7 +29,8 @@ function money(n: number) {
 function PoolPage() {
   const { address } = Route.useParams();
   const { coins, deployment, account, connect, loading } = useChimi();
-  const listed = coins.find((coin) => !coin.preview && coin.token.toLowerCase() === address.toLowerCase());
+  // A hook coin's pool is a Uniswap v4 one, which this page (v3 position manager) can't add to yet, so it has no page here.
+  const listed = coins.find((coin) => !coin.preview && !isHookCoin(coin) && coin.token.toLowerCase() === address.toLowerCase());
   const [found, setFound] = useState<Coin | null>(listed ?? null);
   const [missing, setMissing] = useState(false);
   // From the trades every page shares, so they follow what others do here too.
@@ -61,8 +62,9 @@ function PoolPage() {
     void loadCoin(deployment, address as Address)
       .then((loaded) => {
         if (cancel) return;
-        setFound(loaded);
-        setMissing(!loaded);
+        const ok = loaded && !isHookCoin(loaded) ? loaded : null;
+        setFound(ok);
+        setMissing(!ok);
       })
       .catch(() => {
         if (!cancel) setMissing(true);

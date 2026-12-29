@@ -3,7 +3,7 @@ import { giwaChain } from "@/lib/chimi/chain";
 import { loadCreatorFees, shareLabel, type CreatorFees, type LockedPosition } from "@/lib/chimi/fees";
 import { amountText, money } from "@/lib/chimi/format";
 import { useEthUsd } from "@/lib/chimi/live";
-import { feeLabel, short, shortAddr, type Coin } from "@/lib/chimi/market";
+import { feeLabel, isHookCoin, short, shortAddr, type Coin } from "@/lib/chimi/market";
 import { NotConfirmed } from "@/lib/chimi/tx";
 import { useChimi } from "@/components/chimi/provider";
 import { toast } from "@/components/chimi/toast";
@@ -19,7 +19,7 @@ export function useCreatorFees(coins: Coin[], on: boolean, bump = 0) {
   const [fees, setFees] = useState<Record<string, CreatorFees>>({});
   const [ready, setReady] = useState(false);
   const key = coins
-    .filter((c) => !c.preview && c.positionId !== undefined)
+    .filter((c) => !c.preview && (c.positionId !== undefined || isHookCoin(c)))
     .map((c) => c.token.toLowerCase())
     .join(",");
 
@@ -148,7 +148,7 @@ export function CreatorFeesCard({ coin, bump = 0 }: { coin: Coin; bump?: number 
       ) : (
         <span className="skeleton mt-3 block h-[50px] w-40 rounded-lg" />
       )}
-      <button type="button" disabled={busy || nothing} onClick={() => mine && void claim([{ locker: mine.locker, positionId: mine.positionId }])} className="btn btn-primary mt-4 w-full disabled:opacity-40">
+      <button type="button" disabled={busy || nothing} onClick={() => mine && void claim([{ locker: mine.locker, positionId: mine.positionId, hook: mine.hook }])} className="btn btn-primary mt-4 w-full disabled:opacity-40">
         {busy ? "Confirming…" : paidHere || !mine ? "Claim" : `Send to ${shortAddr(mine.wallet)}`}
       </button>
       <Note kind={kind} className="mt-2.5 text-center">
@@ -157,7 +157,9 @@ export function CreatorFeesCard({ coin, bump = 0 }: { coin: Coin; bump?: number 
       <p className="mt-2 text-xs leading-relaxed text-faint">
         {mine && !paidHere
           ? `This coin pays its creator fees to ${shortAddr(mine.wallet)}, the wallet chosen at launch.`
-          : `Every trade pays the pool ${feeLabel(coin.fee)}. You earn a share of the part paid in ETH on the locked launch liquidity; the part paid in the coin is burned when you claim. ${deployment?.ethPayouts ? "It arrives in your wallet as ETH." : "A claim is two confirmations: the claim, then turning it into ETH."}`}
+          : isHookCoin(coin)
+            ? `Every trade pays ${feeLabel(coin.fee)} in fees. You earn a share of the part paid in ETH; the part the pool takes in the coin is burned when you claim. It arrives in your wallet as ETH.`
+            : `Every trade pays the pool ${feeLabel(coin.fee)}. You earn a share of the part paid in ETH on the locked launch liquidity; the part paid in the coin is burned when you claim. ${deployment?.ethPayouts ? "It arrives in your wallet as ETH." : "A claim is two confirmations: the claim, then turning it into ETH."}`}
       </p>
     </section>
   );
@@ -199,7 +201,7 @@ export function CreatorFeesSummary({
       <p className="mt-1.5 text-sm text-muted">
         {total === 0n ? "Nothing to claim yet" : ethUsd ? `${money((Number(total) / 1e18) * ethUsd)} waiting` : "Waiting"} across the {launched === 1 ? "coin" : `${launched} coins`} you launched.
       </p>
-      <button type="button" disabled={busy || total === 0n} onClick={() => void claim(due.map((f) => ({ locker: f.locker, positionId: f.positionId })))} className="btn btn-primary mt-4 w-full disabled:opacity-40">
+      <button type="button" disabled={busy || total === 0n} onClick={() => void claim(due.map((f) => ({ locker: f.locker, positionId: f.positionId, hook: f.hook })))} className="btn btn-primary mt-4 w-full disabled:opacity-40">
         {busy ? "Confirming…" : due.length > 1 ? "Claim all" : "Claim"}
       </button>
       {note ? (

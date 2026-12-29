@@ -2,7 +2,7 @@ import { Link } from "@tanstack/react-router";
 import { useState } from "react";
 import { giwaChain } from "@/lib/chimi/chain";
 import { claimableAt, describeSchedule, lockState, lockTokens, pctOfSupply, unlockedAt, type CreatorLock } from "@/lib/chimi/creator-lock-rules";
-import { useCreatorLockAddress, useTokenLocks } from "@/lib/chimi/creator-lock";
+import { lockKey, useCreatorLockAddress, useTokenLocks } from "@/lib/chimi/creator-lock";
 import { short, shortAddr } from "@/lib/chimi/market";
 import { NotConfirmed } from "@/lib/chimi/tx";
 import { IconExternal, IconLock } from "@/components/chimi/icons";
@@ -45,7 +45,7 @@ export function CreatorLockCard({ token, symbol }: { token: string; symbol: stri
       <p className="mt-1 text-xs leading-relaxed text-faint">The creator’s first buy went straight into this lock at launch. Nobody can release it early, the creator included.</p>
       <div className="mt-4 grid gap-5">
         {locks.map((l) => (
-          <LockRow key={l.id.toString()} lock={l} symbol={symbol} onClaimed={refresh} />
+          <LockRow key={lockKey(l)} lock={l} symbol={symbol} onClaimed={refresh} />
         ))}
       </div>
     </section>
@@ -65,7 +65,8 @@ export function LockRow({
   coin?: { name: string; image?: string };
 }) {
   const { account, claimLock } = useChimi();
-  const lockAddress = useCreatorLockAddress();
+  const mainLock = useCreatorLockAddress();
+  const lockAddress = l.lock ?? mainLock;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [unconfirmed, setUnconfirmed] = useState<string>();
@@ -84,7 +85,7 @@ export function LockRow({
     setError(null);
     setUnconfirmed(undefined);
     try {
-      const { amount } = await claimLock(l.id);
+      const { amount } = await claimLock(l.id, l.lock);
       toast({ kind: "good", title: `Claimed ${lockTokens(amount)} ${symbol}`, body: "It’s in your wallet." });
       onClaimed();
     } catch (e) {

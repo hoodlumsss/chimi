@@ -15,7 +15,8 @@ const PAGE = 200n;
 
 type RawLock = { token: Address; creator: Address; amount: bigint; claimed: bigint; start: bigint; cliffEnd: bigint; vestEnd: bigint };
 
-const toLock = (id: bigint, l: RawLock): CreatorLock => ({
+const toLock = (id: bigint, l: RawLock, lock: Address): CreatorLock => ({
+  lock: lock.toLowerCase(),
   id,
   token: l.token.toLowerCase(),
   creator: l.creator.toLowerCase(),
@@ -59,30 +60,47 @@ export function useCreatorLockAddress(): Address | undefined {
   return useChimi().deployment?.creatorLock?.address;
 }
 
+/** Every lock contract on this deployment: the first pad's, and the hook launcher's own (same functions, other address). */
+function useLockAddresses(): Address[] {
+  const d = useChimi().deployment;
+  return [d?.creatorLock?.address, d?.hooks?.firstBuyLock].filter((a): a is Address => !!a);
+}
+
+/** A key for a list row: the id alone repeats across lock contracts. */
+export const lockKey = (l: CreatorLock) => `${l.lock ?? ""}:${l.id}`;
+
 /** Every lock, oldest first. Null until read; [] on a deployment without the lock. */
 export function useAllLocks() {
-  const address = useCreatorLockAddress();
-  const out = usePolled(address ?? null, async () => {
-    const c = { address: address!, abi: creatorLockAbi } as const;
-    const n = await publicClient.readContract({ ...c, functionName: "lockCount" });
+  const addresses = useLockAddresses();
+  const out = usePolled(addresses.length ? addresses.join(":") : null, async () => {
     const all: CreatorLock[] = [];
-    for (let i = 0n; i < n; i += PAGE) {
-      const page = await publicClient.readContract({ ...c, functionName: "locksPage", args: [i, PAGE] });
-      page.forEach((l, k) => all.push(toLock(i + BigInt(k), l as RawLock)));
+    for (const address of addresses) {
+      const c = { address, abi: creatorLockAbi } as const;
+      const n = await publicClient.readContract({ ...c, functionName: "lockCount" });
+      for (let i = 0n; i < n; i += PAGE) {
+        const page = await publicClient.readContract({ ...c, functionName: "locksPage", args: [i, PAGE] });
+        page.forEach((l, k) => all.push(toLock(i + BigInt(k), l as RawLock, address)));
+      }
     }
-    return all;
+    // Oldest first across both lock contracts.
+    return all.sort((a, b) => a.start - b.start);
   });
-  return { locks: address ? out.data : [], refresh: out.refresh, available: !!address };
+  return { locks: addresses.length ? out.data : [], refresh: out.refresh, available: addresses.length > 0 };
 }
 
 /** The locks on one coin (normally one: its creator's first buy). */
 export function useTokenLocks(token: string | undefined) {
-  const address = useCreatorLockAddress();
-  const out = usePolled(address && token ? `${address}:${token.toLowerCase()}` : null, async () => {
-    const c = { address: address!, abi: creatorLockAbi } as const;
-    const ids = await publicClient.readContract({ ...c, functionName: "locksOfToken", args: [token as Address] });
-    const locks = await Promise.all(ids.map((id) => publicClient.readContract({ ...c, functionName: "getLock", args: [id] })));
-    return locks.map((l, k) => toLock(ids[k]!, l as RawLock));
+  const addresses = useLockAddresses();
+  const out = usePolled(addresses.length && token ? `${addresses.join(":")}:${token.toLowerCase()}` : null, async () => {
+    const found = await Promise.all(
+      addresses.map(async (address) => {
+        const c = { address, abi: creatorLockAbi } as const;
+        const ids = await publicClient.readContract({ ...c, functionName: "locksOfToken", args: [token as Address] });
+        const locks = await Promise.all(ids.map((id) => publicClient.readContract({ ...c, functionName: "getLock", args: [id] })));
+        return locks.map((l, k) => toLock(ids[k]!, l as RawLock, address));
+      }),
+    );
+    return found.flat();
   });
-  return { locks: out.data, refresh: out.refresh, available: !!address };
+  return { locks: out.data, refresh: out.refresh, available: addresses.length > 0 };
 }

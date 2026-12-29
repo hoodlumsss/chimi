@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import type { Address } from "viem";
-import { erc20Abi } from "@/lib/chimi/chain";
+import { erc20Abi, hookLauncherAbi } from "@/lib/chimi/chain";
 import { publicClient } from "@/lib/chimi/client";
-import { loadSwaps, loadSwapsSince, loadSwapsThrough, wethPerToken, type Coin, type PoolSwap } from "@/lib/chimi/market";
+import { hookLauncherOf, loadSwaps, loadSwapsSince, loadSwapsThrough, wethPerToken, type Coin, type PoolSwap } from "@/lib/chimi/market";
 import { onReceived } from "@/lib/chimi/received";
 import { tradeKey } from "@/lib/chimi/sale-rules";
 
@@ -280,12 +280,17 @@ export function usePoolEth(coins: Coin[], weth: Address | undefined) {
     if (stale.length === 0) return;
     for (const pool of stale) reserveStore.at.set(pool, Date.now());
     void Promise.all(
-      stale.map((pool) =>
-        publicClient
-          .readContract({ address: weth, abi: erc20Abi, functionName: "balanceOf", args: [pool as Address] })
+      stale.map((pool) => {
+        // A hook coin has no pool to hold wrapped ETH: the launcher works out the ETH side of its liquidity.
+        const launcher = hookLauncherOf(pool);
+        return (
+          launcher
+            ? publicClient.readContract({ address: launcher, abi: hookLauncherAbi, functionName: "reservesOf", args: [pool as Address] }).then(([eth]) => eth)
+            : publicClient.readContract({ address: weth, abi: erc20Abi, functionName: "balanceOf", args: [pool as Address] })
+        )
           .then((wei) => reserveStore.byPool.set(pool, wei))
-          .catch(() => reserveStore.at.delete(pool)),
-      ),
+          .catch(() => reserveStore.at.delete(pool));
+      }),
     ).then(() => {
       reserveStore.value++;
       emit(reserveStore);

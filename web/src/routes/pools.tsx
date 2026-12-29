@@ -4,7 +4,7 @@ import { createWalletClient, custom, encodeFunctionData, type Address } from "vi
 import { dexOf, dexesOf, erc20Abi, giwaChain, positionManagerAbi } from "@/lib/chimi/chain";
 import { publicClient } from "@/lib/chimi/client";
 import { useMonthOfTrades } from "@/lib/chimi/history";
-import { feeLabel, short, wethPerToken, type Coin } from "@/lib/chimi/market";
+import { feeLabel, isHookCoin, short, wethPerToken, type Coin } from "@/lib/chimi/market";
 import { compactUsd, pct } from "@/lib/chimi/format";
 import { useEthUsd, useSwaps } from "@/lib/chimi/live";
 import { byNumber, poolApr, tradedEth } from "@/lib/chimi/pool-rules";
@@ -84,7 +84,8 @@ function money(n: number) {
 
 function PoolsPage() {
   const { coins, deployment, account, connect, ensureChain, loading } = useChimi();
-  const live = useMemo(() => coins.filter((coin) => !coin.preview), [coins]);
+  // Hook coins take no outside liquidity (their hook refuses it), so they have no pool to list here.
+  const live = useMemo(() => coins.filter((coin) => !coin.preview && !isHookCoin(coin)), [coins]);
   const ethUsd = useEthUsd();
   const { byPool: dayTrades } = useSwaps(live);
   const monthTrades = useMonthOfTrades(live);
@@ -178,6 +179,7 @@ function PoolsPage() {
           const coin = coins.find(
             (item) =>
               !item.preview &&
+              !isHookCoin(item) &&
               (item.token.toLowerCase() === token0.toLowerCase() || item.token.toLowerCase() === token1.toLowerCase()) &&
               dexOf(deployment, item).positionManager.toLowerCase() === npm.toLowerCase() &&
               (item.fee === undefined || item.fee === Number(pos[4])),

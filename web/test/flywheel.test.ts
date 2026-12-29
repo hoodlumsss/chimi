@@ -261,10 +261,11 @@ test("the keeper runs ten past every hour, and sweeps on the first run after mid
 });
 
 test("the day's work is done once, and a step that failed is still to do on the next run", () => {
-  assert.deepEqual([...stillToDo(undefined, 20_000)], ["sweep", "shares", "payout"]);
-  assert.deepEqual([...stillToDo({ day: 20_000, done: ["sweep", "payout"] }, 20_000)], ["shares"]);
-  assert.deepEqual([...stillToDo({ day: 20_000, done: ["sweep", "shares", "payout"] }, 20_000)], []);
-  assert.deepEqual([...stillToDo({ day: 19_999, done: ["sweep", "shares", "payout"] }, 20_000)], ["sweep", "shares", "payout"], "a new day");
+  assert.deepEqual([...stillToDo(undefined, 20_000)], ["sweep", "shares", "payout", "hooks"]);
+  assert.deepEqual([...stillToDo({ day: 20_000, done: ["sweep", "payout", "hooks"] }, 20_000)], ["shares"]);
+  assert.deepEqual([...stillToDo({ day: 20_000, done: ["sweep", "shares", "payout", "hooks"] }, 20_000)], []);
+  assert.deepEqual([...stillToDo({ day: 19_999, done: ["sweep", "shares", "payout", "hooks"] }, 20_000)], ["sweep", "shares", "payout", "hooks"], "a new day");
+  assert.deepEqual([...stillToDo({ day: 20_000, done: ["sweep", "shares", "payout"] }, 20_000)], ["hooks"], "a day kept before hook coins had a step");
 });
 
 test("coins take turns when there are more burners than a run can do", () => {

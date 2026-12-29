@@ -9,9 +9,9 @@
  *
  * The cursor also keeps which recent buys were only received (sale-rules.ts), for the pages that read swaps themselves.
  */
-import { formatEther, type Address } from "viem";
+import { formatEther, parseAbiItem, type Address } from "viem";
 import deployment from "../../public/deployments.json";
-import { dexesOf, factoryAbi, giwaChain, poolAbi, type Deployment } from "@/lib/chimi/chain";
+import { dexesOf, factoryAbi, giwaChain, hookLauncherAbi, poolAbi, type Deployment } from "@/lib/chimi/chain";
 import {
   LEDGER_VERSION,
   byChainOrder,
@@ -28,7 +28,7 @@ import { creditOf, tradeKey, type ReceivedList } from "@/lib/chimi/sale-rules";
 import { blockTime, swapFacts } from "@/server/blocks";
 import { env } from "@/server/env";
 import { kvMGetJson, kvReady } from "@/server/kv";
-import { giwa, swapEvent } from "@/server/points";
+import { chimiSwapEvent, giwa, swapEvent } from "@/server/points";
 import { docStore, takeLock } from "@/server/store";
 
 const KEY = "chimi:ledger:v1";
@@ -248,7 +248,7 @@ async function advance(prev: LedgerCursor | null): Promise<LedgerCursor> {
     let to = Math.min(headNum, from + SPAN * PARALLEL - 1);
     let received: ReceivedBuy[] = [];
     try {
-      if (pools.length > 0) ({ to, received } = await readStretch(client, cursor, pools, from, to));
+      if (pools.length > 0 || hooks) ({ to, received } = await readStretch(client, cursor, pools, from, to));
     } catch (e) {
       // Usually the RPC's rate limit. Keep everything read before this stretch; the next request carries on from here.
       console.error("[ledger]", `stopped at block ${from}:`, e instanceof Error ? e.message.split("\n")[0] : e);
@@ -270,6 +270,46 @@ const routers = new Set(dexesOf(deployment as Deployment).flatMap((d) => [d.swap
 /** A creator's first buy can be paid to the lock at launch. It stays under the lock's own address: nobody holds it yet. */
 const lock = (deployment as Deployment).creatorLock?.address.toLowerCase();
 
+/*
+ * Hook coins (../hooks) trade through one router, whose own log names the coin and the trader. A creator's first buy is
+ * made by the launcher: it is the creator's trade, or the hook launcher's own lock's while it is locked there.
+ */
+const hooks = (deployment as Deployment).hooks;
+const lockedEvent = parseAbiItem("event Locked(uint256 indexed id, address indexed token, address indexed creator, uint256 amount, uint64 start, uint64 cliffEnd, uint64 vestEnd)");
+const hookCreators = new Map<string, string>(); // by coin, both lowercase
+
+async function hookCreator(client: ReturnType<typeof giwa>, token: string): Promise<string> {
+  const known = hookCreators.get(token);
+  if (known) return known;
+  const launch = await client.readContract({ address: hooks!.launcher, abi: hookLauncherAbi, functionName: "getLaunch", args: [token as Address] });
+  const creator = launch.creator.toLowerCase();
+  hookCreators.set(token, creator);
+  return creator;
+}
+
+/** The hook coins' trades between two blocks, each under the wallet it belongs to. */
+async function hookTrades(client: ReturnType<typeof giwa>, ranges: number[][]) {
+  if (!hooks) return [];
+  const { router, firstBuyLock } = hooks;
+  const [logs, locks] = await Promise.all([
+    Promise.all(ranges.map(([a, b]) => client.getLogs({ address: router, event: chimiSwapEvent, fromBlock: BigInt(a!), toBlock: BigInt(b!), strict: true }))).then((f) => f.flat()),
+    Promise.all(ranges.map(([a, b]) => client.getLogs({ address: firstBuyLock, event: lockedEvent, fromBlock: BigInt(a!), toBlock: BigInt(b!), strict: true }))).then((f) => f.flat()),
+  ]);
+  const lockedIn = new Set(locks.map((l) => l.transactionHash.toLowerCase()));
+  const launcher = hooks.launcher.toLowerCase();
+  const hookLock = hooks.firstBuyLock.toLowerCase();
+  return Promise.all(
+    logs.map(async (log) => {
+      const { token, trader, buy, amountIn, amountOut } = log.args;
+      const coin = token.toLowerCase();
+      const by = trader.toLowerCase();
+      const wallet = by !== launcher ? by : lockedIn.has(log.transactionHash.toLowerCase()) ? hookLock : await hookCreator(client, coin);
+      // Signed the way a pool's Swap log is: what the pool pays out is negative.
+      return { ...log, token: coin, recipient: wallet, named: true as boolean, buy, weth: buy ? amountIn : -amountOut, coin: buy ? -amountOut : amountIn };
+    }),
+  );
+}
+
 /**
  * Reads every swap between two blocks and adds each to its trader's document. Answers with the block it got to
  * (blocks.ts) and the buys it found that someone else sent.
@@ -289,13 +329,14 @@ async function readStretch(client: ReturnType<typeof giwa>, cursor: LedgerCursor
     const { amount0, amount1 } = log.args;
     const [weth, coin] = pool.wethIs0 ? [amount0, amount1] : [amount1, amount0];
     // The pool paying the coin out is someone buying it.
-    return coin === 0n ? [] : [{ ...log, token: pool.token, recipient: log.args.recipient.toLowerCase(), weth, coin, buy: coin < 0n }];
+    return coin === 0n ? [] : [{ ...log, token: pool.token, recipient: log.args.recipient.toLowerCase(), named: false as boolean, weth, coin, buy: coin < 0n }];
   });
-  const facts = await swapFacts(client, swaps, (s) => s.recipient !== lock && (s.buy || routers.has(s.recipient)), to);
+  const all = [...swaps, ...(await hookTrades(client, ranges)).filter((s) => s.coin !== 0n)];
+  const facts = await swapFacts(client, all, (s) => !s.named && s.recipient !== lock && (s.buy || routers.has(s.recipient)), to);
   const byWallet = new Map<string, Trade[]>();
   const received: ReceivedBuy[] = [];
   for (const { log, time, sender } of facts.swaps) {
-    const credit = log.recipient === lock ? { wallet: log.recipient } : creditOf(log, sender, routers);
+    const credit: { wallet: string; received?: true } | undefined = log.named || log.recipient === lock ? { wallet: log.recipient } : creditOf(log, sender, routers);
     if (!credit) continue;
     const { wallet, ...label } = credit;
     const list = byWallet.get(wallet) ?? [];

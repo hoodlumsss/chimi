@@ -18,6 +18,8 @@ export const VEST_PRESETS = [0, 90, 180, 365] as const;
 const SUPPLY = 1_000_000_000n * 10n ** 18n;
 
 export type CreatorLock = {
+  /** The lock contract it is in, lowercase: hook launches keep their own lock, so an id alone is not unique. */
+  lock?: string;
   id: bigint;
   token: string;
   creator: string;

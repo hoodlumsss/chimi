@@ -1,7 +1,7 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { formatEther, parseEther, type Address } from "viem";
-import { POOL_FEE, erc20Abi, giwaChain } from "@/lib/chimi/chain";
+import { POOL_FEE, erc20Abi, giwaChain, hookLauncherAbi } from "@/lib/chimi/chain";
 import { publicClient } from "@/lib/chimi/client";
 import { buildCandles, INTERVALS, intervalSeconds, pickBubbles, pickInterval, valueAt, type BubbleMode, type IntervalKey, type Tick } from "@/lib/chimi/chart-rules";
 import { followingOf } from "@/lib/chimi/follow-rules";
@@ -10,7 +10,7 @@ import { ago, amountText, compactCount, compactUsd, ethText, money, tokenUsd } f
 import { useSwapHistory } from "@/lib/chimi/history";
 import { SUPPLY, capBefore, coinStats, fetchSwaps, useEthUsd } from "@/lib/chimi/live";
 import { splitLine, useCoinFees } from "@/lib/chimi/fee-split";
-import { estimatedOut, feeLabel, loadCoin, loadHolders, short, shortAddr, wethPerToken, type Coin, type Holder, type PoolSwap } from "@/lib/chimi/market";
+import { estimatedOut, feeLabel, isHookCoin, loadCoin, loadHolders, poolHolder, short, shortAddr, wethPerToken, type Coin, type Holder, type PoolSwap } from "@/lib/chimi/market";
 import { saveTokenMeta, shrinkImage } from "@/lib/chimi/meta";
 import { buyToCopy, linkEth } from "@/lib/chimi/copy-rules";
 import { priceAtPress, useQuote } from "@/lib/chimi/quote";
@@ -49,6 +49,9 @@ import { XPostCard } from "@/components/chimi/x-post";
 import { FlywheelCard } from "@/components/chimi/flywheel-card";
 import { BurnCard } from "@/components/chimi/burn-card";
 import { HolderRewardsCard } from "@/components/chimi/holder-rewards";
+import { AntiSnipeFact, AntiSnipeNotice } from "@/components/chimi/anti-snipe";
+import { antiSnipeNow, hookGuard, useAntiSnipe } from "@/lib/chimi/anti-snipe";
+import { afterCut, cutLabel, keptLabel } from "@/lib/chimi/launch-rules";
 import { toast } from "@/components/chimi/toast";
 import { EthLogo, TokenLogo } from "@/components/chimi/token-logo";
 import { Blockie, Change, CopyButton, Empty, Modal, Note, Seg, TraderLink } from "@/components/chimi/ui";
@@ -247,8 +250,11 @@ function CoinPage() {
       return;
     }
     let cancel = false;
-    void publicClient
-      .readContract({ address: deployment.weth, abi: erc20Abi, functionName: "balanceOf", args: [coin.pool] })
+    // The ETH side of the coin's liquidity: what its pool holds, or for a hook coin what the launcher works out.
+    void (isHookCoin(coin) && deployment.hooks
+      ? publicClient.readContract({ address: deployment.hooks.launcher, abi: hookLauncherAbi, functionName: "reservesOf", args: [coin.token] }).then(([eth]) => eth)
+      : publicClient.readContract({ address: deployment.weth, abi: erc20Abi, functionName: "balanceOf", args: [coin.pool] })
+    )
       .then((wei) => {
         if (!cancel) setPoolEth({ of: coin.pool, wei });
       })
@@ -257,7 +263,7 @@ function CoinPage() {
       .then(async (rows) => {
         if (cancel) return;
         setSwaps({ of: coin.pool, rows });
-        const found = await loadHolders(coin.token, coin.pool, [coin.creator, ...rows.map((row) => row.recipient)]);
+        const found = await loadHolders(coin.token, poolHolder(deployment, coin), [coin.creator, ...rows.map((row) => row.recipient)]);
         if (!cancel) setHolders({ of: coin.pool, rows: found });
       })
       .catch(() => {
@@ -353,9 +359,20 @@ function CoinPage() {
   const exact = live.exact === true;
   const quote = live.out ?? (live.failed ? 0n : estimate);
   const minOut = minimumOut(quote, slippageBps);
+  // While a coin's anti-snipe runs, a buy keeps only part of what the pool sends (the rest is burned on the way). The
+  // pool and the router still report the whole amount, so what the panel shows is cut here; the swap's own minimum
+  // stays as it is, or every buy would revert.
+  // A hook coin's anti-snipe works the other way: the buy pays an extra fee in ETH (to the coin's holders), and the
+  // router's quote already has it in, so nothing is cut here and the minimum received is true.
+  const guard = useAntiSnipe(coin?.token, !coin || !!coin.preview, hookGuard(deployment, coin));
+  const falling = side === "buy" && !!guard?.on;
+  const cutBps = falling && !guard?.hook ? guard!.cutBps : 0;
+  const earlyFeeBps = falling && guard?.hook ? guard.cutBps : 0;
   // Against the price that came with the quote: the one on the screen doesn't follow what others trade meanwhile.
   const quoted = live.sqrt !== undefined && coin ? wethPerToken(live.sqrt, coin.tokenIs0) : price;
-  const impact = exact && coin ? priceImpact(parsed, quote, quoted, side === "buy", coin.fee ?? POOL_FEE) : undefined;
+  // While a hook coin's early-buy fee is on, the fee is nearly all of the difference between the quote and the price,
+  // and it changes every second, so no figure for the pool's own move could be trusted: none is shown.
+  const impact = exact && coin && earlyFeeBps === 0 ? priceImpact(parsed, quote, quoted, side === "buy", coin.fee ?? POOL_FEE) : undefined;
   const impactIs = impact === undefined ? "fine" : impactLevel(impact);
   const short_ = account && payBal !== undefined && parsed > payBal;
 
@@ -383,7 +400,10 @@ function CoinPage() {
       const now = await priceAtPress({ deployment, coin, side, amountIn: parsed, slippageBps, live });
       setTradeNote(side === "sell" ? "Approve, then confirm the sale in your wallet." : "Confirm in your wallet.");
       // What the trade brings in, about (the quote), for the number that floats up when it lands.
-      const got = side === "buy" ? `+${compactCount(Number(now.out) / 1e18)} ${coin.symbol}` : `+${ethText(Number(now.out) / 1e18)} ETH`;
+      // A buy during the coin's anti-snipe brings in what is left after the cut at this moment (a little more by the
+      // time it lands).
+      const cutNow = side === "buy" && guard && !guard.hook ? antiSnipeNow(guard).cutBps : 0;
+      const got = side === "buy" ? `+${compactCount(Number(afterCut(now.out, cutNow)) / 1e18)} ${coin.symbol}` : `+${ethText(Number(now.out) / 1e18)} ETH`;
       const hash = await trade(coin, side, amount.trim(), now.minOut);
       markDone(side, got);
       setKind("good");
@@ -517,7 +537,7 @@ function CoinPage() {
                   {coin.preview ? (
                     <span className="chip border-gold/30 bg-gold/10 text-gold">Preview</span>
                   ) : (
-                    <span className="chip" title="The launch liquidity is locked for 100 years">
+                    <span className="chip" title={isHookCoin(coin) ? "The launch liquidity is locked for good" : "The launch liquidity is locked for 100 years"}>
                       <IconLock size={12} />
                       Locked pool
                     </span>
@@ -738,10 +758,10 @@ function CoinPage() {
                 label="You receive"
                 symbol={recvSymbol}
                 logo={side === "buy" ? coinLogo(24) : <EthLogo size={24} />}
-                value={quote === 0n ? "0" : amountText(quote, 6)}
+                value={quote === 0n ? "0" : amountText(afterCut(quote, cutBps), 6)}
                 readOnly
                 pending={parsed > 0n && live.loading}
-                usd={ethUsd && quote > 0n ? money((Number(quote) / 1e18) * (side === "buy" ? priceEth : 1) * ethUsd) : undefined}
+                usd={ethUsd && quote > 0n ? money((Number(afterCut(quote, cutBps)) / 1e18) * (side === "buy" ? priceEth : 1) * ethUsd) : undefined}
               />
             </div>
 
@@ -772,6 +792,8 @@ function CoinPage() {
                 value={
                   parsed === 0n || (quote === 0n && !live.failed) ? (
                     "—"
+                  ) : earlyFeeBps > 0 ? (
+                    <span className="text-faint">Hidden by the early fee</span>
                   ) : impact === undefined ? (
                     <span className="text-faint">{live.failed ? "Couldn’t be read" : "Pricing…"}</span>
                   ) : (
@@ -779,14 +801,18 @@ function CoinPage() {
                   )
                 }
               />
-              <Line label={exact || quote === 0n ? "Minimum received" : "Minimum received, about"} value={quote === 0n ? "—" : `${amountText(minOut, 6)} ${recvSymbol}`} />
-              <Line label="Pool fee" value={feeLabel(coin.fee ?? POOL_FEE)} />
+              <Line label={exact || quote === 0n ? "Minimum received" : "Minimum received, about"} value={quote === 0n ? "—" : `${amountText(afterCut(minOut, cutBps), 6)} ${recvSymbol}`} />
+              {earlyFeeBps > 0 ? <Line label="Early-buy fee, to holders" value={<span className="text-seal-hi">{parsed === 0n ? cutLabel(10_000 - earlyFeeBps) : `${amountText((parsed * BigInt(earlyFeeBps)) / 10_000n, 6)} ETH`}</span>} /> : null}
+              {cutBps > 0 ? <Line label="Burned by anti-snipe" value={<span className="text-seal-hi">{quote === 0n ? keptLabel(cutBps) : `${amountText(quote - afterCut(quote, cutBps), 6)} ${coin.symbol}`}</span>} /> : null}
+              <Line label={isHookCoin(coin) ? "Trading fee" : "Pool fee"} value={feeLabel(coin.fee ?? POOL_FEE)} />
             </dl>
             {impact !== undefined && impactIs === "warning" ? (
               <p role="status" className="mt-2.5 rounded-xl border border-down/30 bg-down/10 px-3.5 py-2.5 text-[13px] leading-relaxed text-fg/90">
                 This trade is large for the pool and moves the price <span className="num font-semibold text-down">{impactText(impact)}</span> against you. A smaller amount gets a better price.
               </p>
             ) : null}
+
+            {side === "buy" ? <AntiSnipeNotice guard={guard} symbol={coin.symbol} /> : null}
 
             <div className="relative mt-3">
               <button type="button" disabled={busy || !tradable || !!short_} onClick={() => void go()} className={`btn btn-xl w-full ${done ? "btn-done" : side === "sell" ? "btn-light" : "btn-primary"}`}>
@@ -804,7 +830,13 @@ function CoinPage() {
                 ) : short_ ? (
                   `Not enough ${paySymbol}`
                 ) : side === "buy" ? (
-                  `Buy ${coin.symbol}`
+                  cutBps > 0 ? (
+                    `Buy and keep ${keptLabel(10_000 - cutBps)}`
+                  ) : earlyFeeBps > 0 ? (
+                    `Buy with a ${cutLabel(10_000 - earlyFeeBps)} early fee`
+                  ) : (
+                    `Buy ${coin.symbol}`
+                  )
                 ) : (
                   `Sell ${coin.symbol}`
                 )}
@@ -841,7 +873,7 @@ function CoinPage() {
             {meta?.description ? null : <p className="mt-2 text-sm leading-relaxed text-muted">The full supply sits in a locked pool. There is no bonding curve.</p>}
             <dl className="mt-3 space-y-2.5 text-sm">
               <Line label="Supply" value="1,000,000,000" />
-              <Line label="Pool" value={`${coin.symbol}/ETH · v3 · ${feeLabel(coin.fee ?? POOL_FEE)}`} />
+              <Line label="Pool" value={isHookCoin(coin) ? `${coin.symbol}/ETH · v4 hook · ${feeLabel(coin.fee)}` : `${coin.symbol}/ETH · v3 · ${feeLabel(coin.fee ?? POOL_FEE)}`} />
               {deployment ? (
                 <Line
                   label="ETH fees go"
@@ -859,17 +891,20 @@ function CoinPage() {
                   }
                 />
               ) : null}
-              <Line label="Launch liquidity" value="Locked 100 years" />
+              {guard ? <Line label="Anti-snipe" value={<AntiSnipeFact token={coin.token} guard={guard} symbol={coin.symbol} from={hookGuard(deployment, coin)} />} /> : null}
+              <Line label="Launch liquidity" value={isHookCoin(coin) ? "Locked for good" : "Locked 100 years"} />
               <Line label="All-time high" value={history ? cash(chart.athEth) : "—"} />
-              <Line
-                label="Pool contract"
-                value={
-                  <a href={`${explorer}/address/${coin.pool}`} target="_blank" rel="noreferrer" className="num inline-flex items-center gap-1 hover:text-gold">
-                    {shortAddr(coin.pool)}
-                    <IconExternal size={12} />
-                  </a>
-                }
-              />
+              {isHookCoin(coin) && !deployment?.hooks ? null : (
+                <Line
+                  label={isHookCoin(coin) ? "Hook contract" : "Pool contract"}
+                  value={
+                    <a href={`${explorer}/address/${isHookCoin(coin) ? deployment!.hooks!.hook : coin.pool}`} target="_blank" rel="noreferrer" className="num inline-flex items-center gap-1 hover:text-gold">
+                      {shortAddr(isHookCoin(coin) ? deployment!.hooks!.hook : coin.pool)}
+                      <IconExternal size={12} />
+                    </a>
+                  }
+                />
+              )}
             </dl>
           </section>
         </aside>
@@ -974,7 +1009,7 @@ function CoinPage() {
               </div>
               {holders.map((holder, i) => {
                 const share = Number((holder.balance * 10_000n) / supplyWei) / 100;
-                const isPool = holder.address.toLowerCase() === coin.pool.toLowerCase();
+                const isPool = holder.address.toLowerCase() === (deployment ? poolHolder(deployment, coin) : coin.pool).toLowerCase();
                 const isDev = holder.address.toLowerCase() === coin.creator.toLowerCase();
                 const rowClass = `${HOLDER_GRID} row-hover num border-b border-line/70 py-3 text-sm last:border-0`;
                 const cells = (

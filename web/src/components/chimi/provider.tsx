@@ -5,6 +5,7 @@ import {
   encodeFunctionData,
   formatEther,
   getAddress,
+  multicall3Abi,
   numberToHex,
   parseAbi,
   parseEther,
@@ -22,6 +23,11 @@ import {
   erc20Abi,
   factoryAbi,
   giwaChain,
+  hookAbi,
+  hookLauncherAbi,
+  hookPoolKey,
+  hookRouterAbi,
+  WALLET_LIMIT_SELECTOR,
   isDeployed,
   lockerAbi,
   routerAbi,
@@ -30,6 +36,8 @@ import {
   tipsAbi,
 } from "@/lib/chimi/chain";
 import { publicClient } from "@/lib/chimi/client";
+import { antiSnipeNow, hookGuard, readAntiSnipe } from "@/lib/chimi/anti-snipe";
+import { clockText, cutLabel, keptLabel } from "@/lib/chimi/launch-rules";
 import { bridgeAbi, l1Chain, l1Client } from "@/lib/chimi/bridge";
 import { CHIMI_TAG, DEPOSIT_L2_GAS, checkOwnerOnGiwa } from "@/lib/chimi/bridge-rules";
 import { forgetPass } from "@/lib/chimi/comments";
@@ -39,7 +47,9 @@ import { claimedBy, type Claimed } from "@/lib/chimi/claim-rules";
 import type { LockedPosition } from "@/lib/chimi/fees";
 import { ethText } from "@/lib/chimi/format";
 import { NETWORK } from "@/lib/chimi/network";
-import { loadCoins, short, type Coin } from "@/lib/chimi/market";
+import { isHookCoin, loadCoins, short, type Coin } from "@/lib/chimi/market";
+import { hookStartMcap } from "@/lib/chimi/hook-launch";
+import { WALLET_LIMIT_NOTE, hitWalletLimit } from "@/lib/chimi/hook-rules";
 import { previewCoins } from "@/lib/chimi/mocks";
 import { approveExactly, landed } from "@/lib/chimi/tx";
 import { activeProvider, chooseAccounts, findWallets, forgetSite, lastWallet, moveToChain, setActiveWallet, type FoundWallet } from "@/lib/chimi/wallets";
@@ -76,6 +86,11 @@ type ChimiContext = {
     burnOwnCoin?: boolean,
     lock?: { cliff: number; vesting: number },
     holderRewards?: boolean,
+    /**
+     * Where the pad is ChimiPadV5 (deployment.launchOptions): the holders' share of the ETH fees in basis points
+     * (it replaces `holderRewards`), and how long the anti-snipe fall lasts in seconds (0 for none).
+     */
+    options?: { holderRewardBps: number; antiSnipeSeconds: number },
   ) => Promise<Address>;
   /**
    * A sale pays out in ETH: the swap and the unwrap are one transaction, after an approval. `minOut` is set by the page
@@ -97,7 +112,7 @@ type ChimiContext = {
    */
   claimFees: (positions: LockedPosition[]) => Promise<{ hash: string } & Claimed>;
   /** Sends the creator what has unlocked so far in their first-buy lock `id`. Answers with what was sent. */
-  claimLock: (id: bigint) => Promise<{ hash: string; amount: bigint }>;
+  claimLock: (id: bigint, lock?: string) => Promise<{ hash: string; amount: bigint }>;
   /** Pays this wallet its holder rewards from a coin launched with them (ChimiCoin.claimRewards). Answers with what was paid. */
   claimRewards: (token: Address) => Promise<{ hash: string; amount: bigint }>;
   /**
@@ -354,12 +369,54 @@ export function ChimiProvider({ children }: { children: ReactNode }) {
   }
 
   const createCoin = useCallback(
-    async (name: string, symbol: string, firstBuy: string, burnOwnCoin = true, lock?: { cliff: number; vesting: number }, holderRewards = true) => {
+    async (
+      name: string,
+      symbol: string,
+      firstBuy: string,
+      burnOwnCoin = true,
+      lock?: { cliff: number; vesting: number },
+      holderRewards = true,
+      options?: { holderRewardBps: number; antiSnipeSeconds: number },
+    ) => {
       if (!deployment || !isDeployed(deployment)) throw new Error("Deploy the factory before launching a coin.");
       const locked = !!lock && lock.cliff + lock.vesting > 0;
-      if (locked && !deployment.creatorLock) throw new Error("Locking a first buy isn't available yet.");
+      if (locked && !deployment.creatorLock && !deployment.hooks) throw new Error("Locking a first buy isn't available yet.");
       if (locked && !(Number(firstBuy) > 0)) throw new Error("Set a first buy to lock.");
       const { who, client } = await ready();
+      if (deployment.hooks) {
+        // Hook launches: one function on the launcher takes everything. The coin opens where the first pad's coins do.
+        const launcher = deployment.hooks.launcher;
+        const [creationFee, startMcapWei] = await Promise.all([
+          publicClient.readContract({ address: launcher, abi: hookLauncherAbi, functionName: "creationFee" }),
+          hookStartMcap(deployment),
+        ]);
+        const hash = await client.writeContract({
+          account: who,
+          chain: giwaChain,
+          address: launcher,
+          abi: hookLauncherAbi,
+          functionName: "create",
+          args: [
+            {
+              name: name.trim(),
+              symbol: symbol.trim(),
+              metadataURI: "",
+              startMcapWei,
+              lockCliff: locked ? BigInt(lock!.cliff) : 0n,
+              lockVesting: locked ? BigInt(lock!.vesting) : 0n,
+              burnOwnCoin,
+              holderRewardBps: options ? options.holderRewardBps : holderRewards ? 1_000 : 0,
+              antiSnipeSeconds: options?.antiSnipeSeconds ?? 0,
+            },
+          ],
+          value: creationFee + parseEther(firstBuy.trim() || "0"),
+        });
+        const receipt = await landed(hash, "The launch failed on-chain, so no coin was made. Only gas was spent.");
+        const token = parseEventLogs({ abi: hookLauncherAbi, logs: receipt.logs, eventName: "TokenLaunched" })[0]?.args.token;
+        if (!token) throw new Error("The launch confirmed, but the new token was not in the receipt.");
+        void refresh().catch(() => undefined);
+        return token;
+      }
       const fee = await publicClient.readContract({
         address: deployment.factory,
         abi: factoryAbi,
@@ -370,7 +427,25 @@ export function ChimiProvider({ children }: { children: ReactNode }) {
       const base = { account: who, chain: giwaChain, address: deployment.factory, abi: factoryAbi, value } as const;
       // With holder rewards on the pad (ChimiPadV4), every launch goes through `launch`/`launchLocked`, which take both boxes.
       const v4 = !!deployment.holderRewards;
-      const hash = v4 && locked
+      // On ChimiPadV5 one function takes everything: the holders' share the creator picked and the anti-snipe time.
+      const v5 = v4 && !!deployment.launchOptions;
+      const hash = v5
+        ? await client.writeContract({
+            ...base,
+            functionName: "launchCoin",
+            args: [
+              {
+                name: name.trim(),
+                symbol: symbol.trim(),
+                burnOwnCoin,
+                holderRewardBps: options ? options.holderRewardBps : holderRewards ? 1_000 : 0,
+                antiSnipeSeconds: options?.antiSnipeSeconds ?? 0,
+                lockCliff: locked ? BigInt(lock!.cliff) : 0n,
+                lockVesting: locked ? BigInt(lock!.vesting) : 0n,
+              },
+            ],
+          })
+        : v4 && locked
         ? await client.writeContract({ ...base, functionName: "launchLocked", args: [name.trim(), symbol.trim(), burnOwnCoin, holderRewards, BigInt(lock!.cliff), BigInt(lock!.vesting)] })
         : v4
         ? await client.writeContract({ ...base, functionName: "launch", args: [name.trim(), symbol.trim(), burnOwnCoin, holderRewards] })
@@ -400,6 +475,26 @@ export function ChimiProvider({ children }: { children: ReactNode }) {
       if (!deployment) throw new Error("Factory not loaded.");
       const { who, client } = await ready();
       const qty = parseEther(amount.trim());
+      if (isHookCoin(coin)) {
+        // A hook coin trades through Chimi's own router: ETH in or ETH out in one call, and it lapses after 20 minutes.
+        if (!deployment.hooks) throw new Error("Hook launches aren't on this deployment.");
+        const hookRouter = deployment.hooks.router;
+        const until = BigInt(Math.floor(Date.now() / 1000) + 1200);
+        const base = { account: who, chain: giwaChain, address: hookRouter, abi: hookRouterAbi } as const;
+        if (side === "buy") {
+          const hash = await client.writeContract({ ...base, functionName: "buyExactIn", args: [coin.token, minOut, who, until], value: qty }).catch((err: unknown) => {
+            throw hitWalletLimit(err, WALLET_LIMIT_SELECTOR) ? new Error(WALLET_LIMIT_NOTE) : err;
+          });
+          const bought = await landed(hash, "The buy failed on-chain, so nothing was bought. If the price moved past your minimum, try a smaller amount or more slippage.");
+          void refresh().catch(() => undefined);
+          return bought.transactionHash;
+        }
+        await approveExactly({ client, who, token: coin.token, spender: hookRouter, amount: qty, then: "nothing was sold" });
+        const hash = await client.writeContract({ ...base, functionName: "sellExactIn", args: [coin.token, qty, minOut, who, until] });
+        const sold = await landed(hash, "The sale failed on-chain, so nothing was sold. If the price moved past your minimum, try a smaller amount or more slippage.");
+        void refresh().catch(() => undefined);
+        return sold.transactionHash;
+      }
       // Each coin trades on the DEX that made its pool, at that pool's fee.
       const router = dexOf(deployment, coin).swapRouter;
       const fee = coin.fee ?? POOL_FEE;
@@ -477,20 +572,37 @@ export function ChimiProvider({ children }: { children: ReactNode }) {
       // A buy can't spend more than the wallet holds: say so plainly, with what it does hold, before pricing anything.
       const held = await publicClient.getBalance({ address: who }).catch(() => undefined);
       if (held !== undefined && held < qty) throw new Error(`Not enough ETH for a ${eth} ETH buy. You have ${ethText(Number(formatEther(held)))} ETH.`);
-      const router = dexOf(deployment, coin).swapRouter;
-      const fee = coin.fee ?? POOL_FEE;
+      // A one-tap buy shows no panel, so it isn't made while the coin's anti-snipe would burn part of it.
+      const guard = await readAntiSnipe(coin.token, hookGuard(deployment, coin)).catch(() => null);
+      const fall = guard ? antiSnipeNow(guard) : null;
+      if (fall?.on) {
+        throw new Error(
+          guard?.hook
+            ? `Anti-snipe is on for ${coin.symbol} for another ${clockText(fall.left)}: ${cutLabel(fall.keptBps)} of a buy now would go to its holders as a fee. Wait, or open the coin to buy anyway.`
+            : `Anti-snipe is on for ${coin.symbol} for another ${clockText(fall.left)}: a buy now would keep only ${keptLabel(fall.keptBps)} of its coins. Wait, or open the coin to buy anyway.`,
+        );
+      }
       let expected: bigint;
       try {
-        const run = await publicClient.simulateContract({
-          account: who,
-          address: router,
-          abi: routerAbi,
-          functionName: "exactInputSingle",
-          args: [{ tokenIn: deployment.weth, tokenOut: coin.token, fee, recipient: who, amountIn: qty, amountOutMinimum: 0n, sqrtPriceLimitX96: 0n }],
-          value: qty,
-        });
-        expected = run.result;
+        if (isHookCoin(coin)) {
+          if (!deployment.hooks) throw new Error("Hook launches aren't on this deployment.");
+          const run = await publicClient.simulateContract({ account: who, address: deployment.hooks.router, abi: hookRouterAbi, functionName: "buyExactIn", args: [coin.token, 0n, who, BigInt(Math.floor(Date.now() / 1000) + 1200)], value: qty });
+          expected = run.result;
+        } else {
+          const router = dexOf(deployment, coin).swapRouter;
+          const fee = coin.fee ?? POOL_FEE;
+          const run = await publicClient.simulateContract({
+            account: who,
+            address: router,
+            abi: routerAbi,
+            functionName: "exactInputSingle",
+            args: [{ tokenIn: deployment.weth, tokenOut: coin.token, fee, recipient: who, amountIn: qty, amountOutMinimum: 0n, sqrtPriceLimitX96: 0n }],
+            value: qty,
+          });
+          expected = run.result;
+        }
       } catch (err) {
+        if (hitWalletLimit(err, WALLET_LIMIT_SELECTOR)) throw new Error(WALLET_LIMIT_NOTE);
         // viem sums a node's refusal up generically ("Transaction creation failed.") and keeps the node's own words
         // ("EVM error: OutOfFunds" on GIWA) in `details`, so both are read.
         const details = err && typeof err === "object" && "details" in err ? String((err as { details: unknown }).details) : "";
@@ -534,10 +646,27 @@ export function ChimiProvider({ children }: { children: ReactNode }) {
       const { who, client } = await ready();
       // Position ids repeat across DEXes, so each locker gets its own sweep.
       const byLocker = new Map<Address, bigint[]>();
-      for (const p of positions) byLocker.set(p.locker, [...(byLocker.get(p.locker) ?? []), p.positionId]);
+      for (const p of positions) if (!p.hook) byLocker.set(p.locker, [...(byLocker.get(p.locker) ?? []), p.positionId]);
       let last: `0x${string}` | undefined;
       let eth = 0n;
       let wrapped = 0n;
+      // Hook coins: one claim at the hook per coin (it sweeps the pool's fee in first), all in one confirmation.
+      const hookCoins = positions.flatMap((p) => (p.hook ? [p.hook] : []));
+      if (hookCoins.length > 0) {
+        const hooks = deployment.hooks;
+        if (!hooks) throw new Error("Hook launches aren't on this deployment.");
+        const calls = hookCoins.map((c) => ({ target: hooks.hook, allowFailure: true, callData: encodeFunctionData({ abi: hookAbi, functionName: "claimCreatorFees", args: [hookPoolKey(deployment, c)] }) }));
+        const hash =
+          calls.length === 1
+            ? await client.writeContract({ account: who, chain: giwaChain, address: hooks.hook, abi: hookAbi, functionName: "claimCreatorFees", args: [hookPoolKey(deployment, hookCoins[0]!)] })
+            : await client.writeContract({ account: who, chain: giwaChain, address: NETWORK.multicall3, abi: multicall3Abi, functionName: "aggregate3", args: [calls] });
+        const receipt = await landed(hash, "The claim didn’t go through.");
+        last = receipt.transactionHash;
+        // The hook pays ETH itself; wrapped ETH comes out of the pool manager (or the hook, if an ETH payment bounced).
+        const got = claimedBy(receipt.logs, who, deployment.weth, [hooks.hook, hooks.poolManager]);
+        eth += got.eth;
+        wrapped += got.wrapped;
+      }
       for (const [locker, ids] of byLocker) {
         const hash =
           ids.length === 1
@@ -570,8 +699,9 @@ export function ChimiProvider({ children }: { children: ReactNode }) {
   );
 
   const claimLock = useCallback(
-    async (id: bigint) => {
-      const lockAddress = deployment?.creatorLock?.address;
+    async (id: bigint, lock?: string) => {
+      // Only this deployment's own lock contracts: the first pad's, or the hook launcher's.
+      const lockAddress = [deployment?.creatorLock?.address, deployment?.hooks?.firstBuyLock].find((a) => !!a && (!lock || a.toLowerCase() === lock.toLowerCase()));
       if (!lockAddress) throw new Error("There's no creator lock on this deployment.");
       const { who, client } = await ready();
       const hash = await client.writeContract({ account: who, chain: giwaChain, address: lockAddress, abi: creatorLockAbi, functionName: "claim", args: [id] });

@@ -125,7 +125,7 @@ export const nextRunMs = (nowMs: number) => (Math.floor((nowMs - RUN_MINUTE * 60
 export const nextSweepMs = (nowMs: number) => (periodBounds(periodOf(Math.floor(nowMs / 1000) - RUN_MINUTE * 60)).end + RUN_MINUTE * 60) * 1000;
 
 /** What a run does once a KST day, besides the burns it does every time. */
-export const DAILY = ["sweep", "shares", "payout"] as const;
+export const DAILY = ["sweep", "shares", "payout", "hooks"] as const;
 export type Daily = (typeof DAILY)[number];
 /** The day's work done so far. A step that failed isn't in it, so the next run tries it again. */
 export type DayDone = { day: number; done: Daily[] };

@@ -75,6 +75,8 @@ export type PointsFile = {
   through: number; // every swap up to this block is in the book
   throughTs: number; // that block's time, unix seconds
   tokens: number; // factory coins the book knows
+  /** Hook-launched coins the book knows (the hook launcher's own list). They sit in `pools` under their own address. */
+  hooked?: number;
   pools: Record<string, { token: string; creator: string; wethIs0: boolean }>; // by pool, lowercase
   /** Closed days: the points each Dojang wallet earned. Days closed a while ago also list who traded without one. */
   days: { day: string; points: Record<string, number>; volume: number; unverified?: string[] }[];

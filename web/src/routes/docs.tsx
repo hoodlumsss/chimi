@@ -5,7 +5,10 @@ import type { Address } from "viem";
 import bundledDeployment from "../../public/deployments.json";
 import { giwaChain, launchDex, type Deployment } from "@/lib/chimi/chain";
 import { EARN, EARN_OPEN } from "@/lib/chimi/earn";
-import { bpsLabel, hasFeeChoice, hasHolderRewards, splitFor, type FeeSplit } from "@/lib/chimi/fee-split";
+import { bpsLabel, hasFeeChoice, hasHolderRewards, hasHookLaunches, hasLaunchOptions, splitFor, type FeeSplit } from "@/lib/chimi/fee-split";
+import { maxHolderBps } from "@/lib/chimi/fee-rules";
+import { ANTI_SNIPE_MAX, ANTI_SNIPE_START_BPS, fallLabel, keptLabel } from "@/lib/chimi/launch-rules";
+import { HOOK_FEE_BPS, HOOK_SNIPE_START_BPS } from "@/lib/chimi/hook-rules";
 import { DOJANG_URL } from "@/lib/chimi/identity";
 import { feeLabel, shortAddr } from "@/lib/chimi/market";
 import { DAILY_POOL, LEAD_SHARE, LEAGUES, MIN_TRADE_ETH } from "@/lib/chimi/points-rules";
@@ -32,6 +35,7 @@ const SECTIONS: [id: string, title: string][] = [
   ["start", "What Chimi is"],
   ["launch", "Launching a coin"],
   ["trade", "Trading"],
+  ["anti-snipe", "Anti-snipe"],
   ["fees", "Fees"],
   ["burns", "Burns"],
   ["holder-rewards", "Rewards to holders"],
@@ -47,8 +51,10 @@ const SECTIONS: [id: string, title: string][] = [
   ["risks", "Risks"],
 ];
 
-/** The sections on this deployment's page: "Rewards to holders" only once the pad offers it, "Earn" once it's open. */
-const sectionsFor = (d: Deployment | null | undefined) => SECTIONS.filter(([id]) => (id !== "holder-rewards" || (!!d && hasHolderRewards(d))) && (id !== "earn" || EARN_OPEN));
+/** The sections on this deployment's page: "Rewards to holders" and "Anti-snipe" only once the pad offers them, "Earn"
+ *  once it's open. */
+const sectionsFor = (d: Deployment | null | undefined) =>
+  SECTIONS.filter(([id]) => (id !== "holder-rewards" || (!!d && hasHolderRewards(d))) && (id !== "anti-snipe" || (!!d && hasLaunchOptions(d))) && (id !== "earn" || EARN_OPEN));
 
 function Docs() {
   // The deployment the app fetches at runtime, or until it has come (and on the server, so the page is sent whole) the
@@ -61,8 +67,21 @@ function Docs() {
   const plain: FeeSplit | null = deployment && choice ? splitFor(deployment, false, false) : null;
   // With holder rewards (ChimiPadV4) there are two boxes, so four splits; both boxes are the default.
   const rewards = !!deployment && hasHolderRewards(deployment);
+  // Where the creator picks the holders' share (ChimiPadV5), any whole percent of their side: a few examples.
+  const options = !!deployment && hasLaunchOptions(deployment);
+  // Where new coins launch through Chimi's hook (Uniswap v4), the pool, the lock and anti-snipe work differently.
+  const hooked = !!deployment && hasHookLaunches(deployment);
   const splits: [string, FeeSplit][] =
-    deployment && rewards
+    deployment && options
+      ? [
+          ["10% to holders and the burn (where the form starts)", splitFor(deployment, true, 1_000)],
+          ["25% to holders and the burn", splitFor(deployment, true, 2_500)],
+          ["Everything to holders, with the burn", splitFor(deployment, true, maxHolderBps(true))],
+          ["Everything to holders, no burn", splitFor(deployment, false, maxHolderBps(false))],
+          ["No holder rewards, with the burn", splitFor(deployment, true, 0)],
+          ["No holder rewards, no burn", splitFor(deployment, false, 0)],
+        ]
+      : deployment && rewards
       ? [
           ["Both boxes (the default)", splitFor(deployment, true, true)],
           ["Rewards to holders only", splitFor(deployment, false, true)],
@@ -112,7 +131,8 @@ function Docs() {
         <div className="grid min-w-0 gap-5">
           <Section id="start" title="What Chimi is">
             <P>
-              A launch is one transaction. It mints a billion coins and puts all of them into a Uniswap v3 pool against wrapped ETH, then locks that liquidity.
+              A launch is one transaction. It mints a billion coins and puts all of them into a {hooked ? "Uniswap v4 pool run by Chimi's hook" : "Uniswap v3 pool"}{" "}
+              against wrapped ETH, then locks that liquidity.
               From then on the pool is the market: buys and sales go straight through it, at its price, and there is no curve to graduate from or migration
               later.
             </P>
@@ -169,10 +189,40 @@ function Docs() {
                       </>,
                     ]
                   : []),
+                ...(options
+                  ? [
+                      <>
+                        Set <b>how much of the fees the coin's holders earn</b>: drag the fee bar from nothing up to everything that would be yours (
+                        {bpsLabel(maxHolderBps(true))} with the burn, {bpsLabel(maxHolderBps(false))} without). The platform's share and the CHIMI burn don't move.
+                      </>,
+                      <>
+                        Optionally switch on <b>anti-snipe</b> for up to {fallLabel(ANTI_SNIPE_MAX)}, so bots can't take the supply in the first seconds. See{" "}
+                        <a href="#anti-snipe" className="docs-link">
+                          Anti-snipe
+                        </a>
+                        .
+                      </>,
+                    ]
+                  : []),
                 <>
                   Its pool charges {now ? fee : "a fee"} on every buy and sell. That is the whole cost of a trade: the coin itself has no tax.
                 </>,
-                <>The liquidity is locked for 100 years. Nobody can pull it during the lock; after it, the platform could reclaim it.</>,
+                hooked ? (
+                  <>
+                    The liquidity is locked for good: nobody, the platform included, can ever pull it, and nobody else can add liquidity to the pool. Coins
+                    launched before the hook sit in Uniswap v3 pools locked for 100 years.
+                  </>
+                ) : (
+                  <>The liquidity is locked for 100 years. Nobody can pull it during the lock; after it, the platform could reclaim it.</>
+                ),
+                ...(hooked
+                  ? [
+                      <>
+                        For a new coin's first minute no wallet can hold more than a small share of the supply (1% today), so one buyer can't take the launch.
+                        The creator's first buy is not counted.
+                      </>,
+                    ]
+                  : []),
               ]}
             />
             <P>
@@ -206,10 +256,72 @@ function Docs() {
             />
           </Section>
 
+          {options ? (
+            <Section id="anti-snipe" title="Anti-snipe">
+              {hooked ? (
+                <>
+                  <P>
+                    A creator can switch on anti-snipe at launch, for anything up to {fallLabel(ANTI_SNIPE_MAX)}. While it runs, part of the ETH a buy spends is an
+                    early-buy fee that never reaches the pool. It starts at {bpsLabel(HOOK_SNIPE_START_BPS - HOOK_FEE_BPS)} the moment the coin launches
+                    and falls in a straight line to nothing, so a bot that buys in the first second gets coins for about 1% of its ETH.
+                  </P>
+                  <List
+                    items={[
+                      <>
+                        <b>Check before you buy a new coin.</b> The coin's page and Swap show a countdown, the fee right now, and the amount you receive with
+                        the fee already taken off. Quick buy won't buy a coin while its anti-snipe runs.
+                      </>,
+                      <>
+                        The fee is taken inside the pool's hook, so every quote and the minimum received already count it, on Chimi and anywhere else the coin is
+                        traded.
+                      </>,
+                      <>The creator's first buy happens in the launch transaction, before the fall starts, and pays no early-buy fee.</>,
+                      <>Selling and sending coins between wallets never pay it, during the fall or after it.</>,
+                      <>
+                        Early-buy fees are ETH, and all of it goes to the coin's holders: it is shared out with the holder rewards once the fall is over, so
+                        everyone holding the coin gains from a sniped launch.
+                      </>,
+                      <>The time is written into the pool when the coin launches and can't be changed or switched back on. A coin's page shows it under About.</>,
+                    ]}
+                  />
+                </>
+              ) : (
+                <>
+                  <P>
+                    A creator can switch on anti-snipe at launch, for anything up to {fallLabel(ANTI_SNIPE_MAX)}. While it runs, a buy keeps only part of the coins
+                    the pool sends it, and the rest is burned on the way. The cut starts at {keptLabel(ANTI_SNIPE_START_BPS)} the moment the coin launches and falls
+                    in a straight line to nothing, so a bot that buys in the first second pays full price for 1% of the coins.
+                  </P>
+                  <List
+                    items={[
+                      <>
+                        <b>Check before you buy a new coin.</b> The coin's page and Swap show a countdown, what a buy keeps right now, and the amount you receive
+                        after the cut. Quick buy won't buy a coin while its anti-snipe runs.
+                      </>,
+                      <>
+                        The minimum received does not protect you here: the pool reports the whole amount and the coin burns the cut afterwards. A bot, a wallet's
+                        own swap or another site may show nothing.
+                      </>,
+                      <>The creator's first buy happens in the launch transaction, before the fall starts, and is never cut.</>,
+                      <>Selling and sending coins between wallets are never cut, during the fall or after it.</>,
+                      <>
+                        The cut coins go to the burn address and leave the supply for good. The buyer's ETH stays in the coin's locked pool, so everyone holding
+                        the coin gains from a sniped launch.
+                      </>,
+                      <>The time is written into the coin when it launches and can't be changed or switched back on. A coin's page shows it under About.</>,
+                    ]}
+                  />
+                </>
+              )}
+            </Section>
+          ) : null}
+
           <Section id="fees" title="Fees">
             <P>
-              Every buy and sell pays the pool {now ? fee : "its fee"}. That fee is how Chimi earns, not a tax built into the coin, so sending coins between
-              wallets costs nothing. The part of the fee paid in ETH is shared out; the part paid in the coin is burned, which takes it out of the supply.
+              Every buy and sell pays {hooked ? (now ? fee : "a fee") : <>the pool {now ? fee : "its fee"}</>}
+              {hooked ? ": half is taken in ETH by Chimi's hook and half by the pool" : ""}. That fee is how Chimi earns, not a tax built into the coin, so
+              sending coins between wallets costs nothing. The part of the fee paid in ETH is shared out; the part paid in the coin is burned, which takes it
+              out of the supply.
             </P>
             {choice && now && plain ? (
               <div className="overflow-x-auto">
@@ -336,10 +448,18 @@ function Docs() {
           {rewards ? (
           <Section id="holder-rewards" title="Rewards to holders">
               <>
-                <P>
-                  A creator can tick "Rewards to holders" at launch. Then 10% of the coin's ETH fees is shared among everyone holding it, by how much they hold,
-                  paid in ETH. Unticked, that 10% goes to the creator. Like every choice at launch, it can't be changed later.
-                </P>
+                {options ? (
+                  <P>
+                    A creator sets the holders' share at launch: any whole percent of the coin's ETH fees, from nothing up to everything that would be the
+                    creator's ({bpsLabel(maxHolderBps(true))} when the coin also burns itself, {bpsLabel(maxHolderBps(false))} when it doesn't). It is shared
+                    among everyone holding the coin, by how much they hold, paid in ETH. Like every choice at launch, it can't be changed later.
+                  </P>
+                ) : (
+                  <P>
+                    A creator can tick "Rewards to holders" at launch. Then 10% of the coin's ETH fees is shared among everyone holding it, by how much they
+                    hold, paid in ETH. Unticked, that 10% goes to the creator. Like every choice at launch, it can't be changed later.
+                  </P>
+                )}
                 <List
                   items={[
                     <>
@@ -351,11 +471,19 @@ function Docs() {
                       The pool (which holds the unsold supply), the locker, the burn address and the creator lock never earn. A creator's locked first buy starts
                       earning once it's claimed out of the lock.
                     </>,
-                    <>
-                      With both boxes ticked the coin's leg carries 20%: half goes to its holders, half to its burner. Nobody can send the money anywhere else; the
-                      rewards contracts have no owner.
-                    </>,
-                    <>Only coins launched with the box get holder rewards. Coins launched before keep the split they launched with.</>,
+                    options ? (
+                      <>
+                        When the coin also burns itself, one leg of its fees carries both: the holders' share and the burn's 10%. Its rewards contract splits
+                        them to the nearest hundredth of a percent. Nobody can send the money anywhere else; the rewards contracts
+                        have no owner.
+                      </>
+                    ) : (
+                      <>
+                        With both boxes ticked the coin's leg carries 20%: half goes to its holders, half to its burner. Nobody can send the money anywhere else;
+                        the rewards contracts have no owner.
+                      </>
+                    ),
+                    <>Only coins launched with a holders' share get holder rewards. Coins launched before keep the split they launched with.</>,
                   ]}
                 />
               </>
@@ -569,6 +697,7 @@ function Docs() {
             {deployment ? (
               <div className="grid gap-1.5">
                 <AddressRow label="Launch factory (the pad)" address={deployment.factory} />
+                {deployment.launchOptions ? <AddressRow label="Coin code (what the pad launches)" address={deployment.launchOptions.coinCode} /> : null}
                 {dex ? (
                   <div className="mt-2 grid gap-1.5">
                     <p className="th uppercase">DEX</p>
@@ -621,6 +750,14 @@ function Docs() {
               items={[
                 ...(NETWORK.testnet ? [<>This is a testnet. Coins, ETH and points here have no real-money value.</>] : []),
                 <>Anyone can launch a coin, and a coin can go to zero. Trade what you can lose.</>,
+                ...(options
+                  ? [
+                      <>
+                        A coin launched with anti-snipe burns part of every buy for its first minutes (up to {fallLabel(ANTI_SNIPE_MAX)}). Buying it through
+                        anything other than this site gives no warning.
+                      </>,
+                    ]
+                  : []),
                 <>
                   The liquidity locker is an upgradeable contract. Its admin, the platform, could replace it; the lock is only as strong as that key.
                 </>,

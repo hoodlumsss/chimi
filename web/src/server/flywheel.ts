@@ -12,6 +12,9 @@
  *    the sweep: the holders' part into the coin as ETH (they claim it on the coin's page), and, for a coin that also
  *    burns itself, the burn's part to its burner, which step 2b then spends. Fullest first, at most MAX_SHARES a run; what
  *    is left over, or failed, is tried again on the next.
+ * 1c. Hook coins (../hooks, launched on Uniswap v4 through Chimi's hook): for every coin with something to move, one
+ *    claim at the hook, which sweeps the pool's fee in and pays the creator, and one payout of its holders' share into
+ *    the coin. Then the hook's flywheel money goes to the burner (step 2 spends it) and the platform's share is paid.
  * 2. Buy back and burn CHIMI with the flywheel's burn half, then with what the burner holds for CHIMI. Every buy is
  *    held to the same terms (lib/chimi/flywheel-rules.ts): it waits when the price is more than 2% above its average
  *    over the last LOG_SPAN blocks, a run spends at most a 200th of a pool's ETH side, a KST day at most 0.25 ETH on
@@ -19,13 +22,15 @@
  *    run.
  * 2b. For every coin that burns itself, buy the coin with what its burner holds and burn it, on the same terms, at most
  *    MAX_COIN_BURNS coins a run. They take turns: the coin that has waited longest since its last burn goes first.
+ *    Hook coins that burn themselves come after, the same way: the hook holds their burn money and only lets the keeper
+ *    (or the coin's creator) spend it.
  * 3. Pay the KST day that just ended: the flywheel's holder half, shared by average CHIMI balance over the day among
  *    wallets that averaged at least 10,000 (lib/chimi/flywheel-rules.ts). The plan is saved before anything is sent,
  *    so a run that stops halfway finishes the same plan next time; the contract pays each (day, batch) once.
  *
  * KEEPER_PRIVATE_KEY is the flywheel's keeper wallet (it only needs gas). A dry run reads and plans but sends nothing.
  */
-import { createPublicClient, createWalletClient, http, parseAbi, parseAbiItem, type Address, type Hex, type PublicClient } from "viem";
+import { createPublicClient, createWalletClient, decodeFunctionResult, encodeFunctionData, http, multicall3Abi, parseAbi, parseAbiItem, type Address, type Hex, type PublicClient } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import deploymentJson from "../../public/deployments.json";
 import {
@@ -38,6 +43,10 @@ import {
   flywheelAbi,
   giwaChain,
   holderRewardsAbi,
+  hookAbi,
+  hookLauncherAbi,
+  hookLockerAbi,
+  hookPoolKey,
   lockerAbi,
   poolAbi,
   type Deployment,
@@ -127,6 +136,8 @@ export type FlywheelReport = {
   coinBurns?: ({ coin: string; ethIn: string; out: string; tx?: string } | { coin: string; skipped: string })[];
   /** Coins with holder rewards: what went to their holders (ETH) and to their burner (WETH). */
   shares?: { coin: string; toHolders: string; toBurner: string; tx?: string }[];
+  /** Hook coins: how many there are, how many had fees to move, and what went to the burner and the platform. */
+  hooks?: { coins: number; paid: number; toFlywheel: string; toPlatform: string; tx: string[] };
   payout?: { period: number; date: string; total: string; wallets: number; tx: string[] } | { skipped: string };
   errors: string[];
 };
@@ -154,7 +165,7 @@ export async function runFlywheel(opts: { dry?: boolean; nowMs?: number } = {}):
   // A deployment since the fee choice may have only the burner (mainnet: holder payouts ended before it launched).
   const fw = deployment.flywheel;
   const burner = deployment.burner;
-  if (!fw && !burner) {
+  if (!fw && !burner && !deployment.hooks) {
     report.skipped = "no flywheel or burner in deployments.json yet";
     return report;
   }
@@ -178,7 +189,9 @@ export async function runFlywheel(opts: { dry?: boolean; nowMs?: number } = {}):
       account?.address ??
       ((fw
         ? await pub.readContract({ address: fw.address, abi: flywheelAbi, functionName: "keeper" })
-        : await pub.readContract({ address: burner!.address, abi: burnerAbi, functionName: "keeper" })) as Address);
+        : burner
+          ? await pub.readContract({ address: burner.address, abi: burnerAbi, functionName: "keeper" })
+          : await pub.readContract({ address: deployment.hooks!.hook, abi: hookAbi, functionName: "keeper" })) as Address);
     report.keeper = keeper;
     report.keeperEth = (await pub.getBalance({ address: keeper })).toString();
     const wallet = account ? createWalletClient({ account, chain: giwaChain, transport: http(env("GIWA_RPC") || undefined) }) : undefined;
@@ -212,6 +225,17 @@ export async function runFlywheel(opts: { dry?: boolean; nowMs?: number } = {}):
         if (all && !left.has("sweep")) left.delete("shares");
       } catch (e) {
         report.errors.push(`holder rewards: ${message(e)}`);
+      }
+    }
+
+    // 1c. Hook coins: sweep, pay creators and holders, and send the burner and the platform their shares.
+    if (deployment.hooks && left.has("hooks")) {
+      try {
+        const { all, ...done } = await hookFees(pub, send, account?.address ?? keeper, later(LAST_SHARE_MS), report.errors);
+        report.hooks = done;
+        if (all) left.delete("hooks");
+      } catch (e) {
+        report.errors.push(`hook coins: ${message(e)}`);
       }
     }
 
@@ -260,6 +284,16 @@ export async function runFlywheel(opts: { dry?: boolean; nowMs?: number } = {}):
         report.coinBurns = await coinBurns(run, burner.address, before?.turns ?? {}, report.errors);
       } catch (e) {
         report.errors.push(`coin burns: ${message(e)}`);
+      }
+    }
+
+    // 2b. (continued) Hook coins that burn themselves, with what is left of the run's turns.
+    if (deployment.hooks) {
+      try {
+        const done = (report.coinBurns ?? []).filter((b) => !("skipped" in b)).length;
+        report.coinBurns = [...(report.coinBurns ?? []), ...(await hookBurns(run, before?.turns ?? {}, MAX_COIN_BURNS - done, report.errors))];
+      } catch (e) {
+        report.errors.push(`hook coin burns: ${message(e)}`);
       }
     }
 
@@ -328,7 +362,16 @@ async function openPurse(day: number, dry: boolean): Promise<Purse> {
 }
 
 /** A coin's pool, and how many of the coin one ETH bought there on average lately. */
-type Market = { coin: Address; pool: Address; fee: number; wethIs0: boolean; locked: bigint; average: bigint };
+type Market = {
+  coin: Address;
+  pool: Address;
+  fee: number;
+  wethIs0: boolean;
+  locked: bigint;
+  average: bigint;
+  /** For a hook coin, which has no pool contract to ask: its price and liquidity right now. */
+  state?: () => Promise<readonly [bigint, bigint]>;
+};
 
 /** The pools of these coins (lowercase address → pool), each with its average price over the last LOG_SPAN blocks. */
 async function markets(pub: PublicClient, coins: Address[]): Promise<Map<string, Market>> {
@@ -383,17 +426,21 @@ async function burnersPool(pub: PublicClient): Promise<Address> {
 async function buyAndBurn(run: Run, market: Market, waiting: bigint, request: (amountIn: bigint, minOut: bigint) => Call): Promise<{ ethIn: string; out: string; tx?: string } | { skipped: string }> {
   const { coin, pool, fee, wethIs0, locked, average } = market;
   const purse = await run.purse();
-  const [slot0, active] = await run.pub.multicall({
-    allowFailure: false,
-    contracts: [
-      { address: pool, abi: poolAbi, functionName: "slot0" },
-      { address: pool, abi: liquidityAbi, functionName: "liquidity" },
-    ],
-  });
-  const now = coinsPerEth(slot0[0], wethIs0);
+  const [sqrtPrice, active] = market.state
+    ? await market.state()
+    : await run.pub
+        .multicall({
+          allowFailure: false,
+          contracts: [
+            { address: pool, abi: poolAbi, functionName: "slot0" },
+            { address: pool, abi: liquidityAbi, functionName: "liquidity" },
+          ],
+        })
+        .then(([slot0, liquidity]) => [slot0[0], liquidity] as const);
+  const now = coinsPerEth(sqrtPrice, wethIs0);
   // Only the launch liquidity counts toward the depth: it can't leave, while other liquidity may be there for a moment.
   const liquidity = locked > 0n && locked < active ? locked : active;
-  const plan = planBurn({ waiting, now, average, depth: ethDepth(slot0[0], liquidity, wethIs0), thisRun: purse.thisRun(coin), today: purse.today(coin) });
+  const plan = planBurn({ waiting, now, average, depth: ethDepth(sqrtPrice, liquidity, wethIs0), thisRun: purse.thisRun(coin), today: purse.today(coin) });
   if ("skipped" in plan) return plan;
   const { amountIn } = plan;
 
@@ -504,6 +551,170 @@ async function coinBurns(run: Run, burner: Address, turns: Record<string, number
       done.push({ coin, ...bought });
     } catch (e) {
       errors.push(`burn ${coin}: ${message(e)}`);
+    }
+  }
+  return done;
+}
+
+/* ------------------------------------------------------------------ hook coins */
+
+/** Uniswap v4's own Swap log, on the pool manager. Its amounts are the swapper's: what they got is positive. */
+const v4SwapEvent = parseAbiItem(
+  "event Swap(bytes32 indexed id, address indexed sender, int128 amount0, int128 amount1, uint160 sqrtPriceX96, uint128 liquidity, int24 tick, uint24 fee)",
+);
+const HOOK_PAGE = 200n;
+/** Coins dry-run in one call, and coins paid in one transaction. */
+const HOOK_DRY = 25;
+const HOOK_PAID = 12;
+
+type HookCoin = { token: Address; id: Hex; wethIs0: boolean; key: ReturnType<typeof hookPoolKey> };
+
+/** Every hook-launched coin, with its pool's key and id. */
+async function hookCoins(pub: PublicClient): Promise<HookCoin[]> {
+  const { launcher } = deployment.hooks!;
+  const count = (await pub.readContract({ address: launcher, abi: hookLauncherAbi, functionName: "launchCount" })) as bigint;
+  const coins: Omit<HookCoin, "id">[] = [];
+  for (let at = 0n; at < count; at += HOOK_PAGE) {
+    const page = await pub.readContract({ address: launcher, abi: hookLauncherAbi, functionName: "tokensPage", args: [at, HOOK_PAGE] });
+    for (const launch of page) {
+      const tokenIs0 = launch.key.currency0.toLowerCase() === launch.token.toLowerCase();
+      coins.push({ token: launch.token, wethIs0: !tokenIs0, key: hookPoolKey(deployment, { token: launch.token, tokenIs0 }) });
+    }
+  }
+  if (coins.length === 0) return [];
+  const ids = (await pub.multicall({
+    allowFailure: false,
+    contracts: coins.map((c) => ({ address: launcher, abi: hookLauncherAbi, functionName: "poolIdOf", args: [c.token] }) as const),
+  })) as Hex[];
+  return coins.map((c, i) => ({ ...c, id: ids[i]! }));
+}
+
+/**
+ * The day's work for hook coins. A dry run first says which coins have anything to move (the pool's fee to sweep, a
+ * creator to pay, holders to pay); only those are sent, a few to a transaction, and one coin failing doesn't stop the
+ * others. Then the hook's flywheel money goes to the burner and the platform's share to its wallet. `all` is false when
+ * the run got late before every coin was done.
+ */
+async function hookFees(pub: PublicClient, send: Send, from: Address, late: () => boolean, errors: string[]) {
+  const hooks = deployment.hooks!;
+  const coins = await hookCoins(pub);
+  const tx: string[] = [];
+  const call = (target: Address, callData: Hex) => ({ target, allowFailure: true, callData });
+  const claim = (c: HookCoin) => call(hooks.hook, encodeFunctionData({ abi: hookAbi, functionName: "claimCreatorFees", args: [c.key] }));
+  const share = (c: HookCoin) => call(hooks.hook, encodeFunctionData({ abi: hookAbi, functionName: "distributeHolderRewards", args: [c.key] }));
+
+  const due: HookCoin[] = [];
+  for (const group of batches(coins, HOOK_DRY)) {
+    const dry = await pub.simulateContract({
+      address: giwaChain.contracts.multicall3.address,
+      abi: multicall3Abi,
+      functionName: "aggregate3",
+      args: [group.flatMap((c) => [call(hooks.locker, encodeFunctionData({ abi: hookLockerAbi, functionName: "collectFees", args: [c.key] })), claim(c), share(c)])],
+      account: from,
+    } as Call);
+    const result = dry.result as readonly { success: boolean; returnData: Hex }[];
+    group.forEach((c, i) => {
+      const [swept, paid, shared] = [result[i * 3]!, result[i * 3 + 1]!, result[i * 3 + 2]!];
+      const toHook = swept.success ? decodeFunctionResult({ abi: hookLockerAbi, functionName: "collectFees", data: swept.returnData })[0] : 0n;
+      const toCreator = paid.success ? decodeFunctionResult({ abi: hookAbi, functionName: "claimCreatorFees", data: paid.returnData }) : 0n;
+      const toHolders = shared.success ? decodeFunctionResult({ abi: hookAbi, functionName: "distributeHolderRewards", data: shared.returnData }) : 0n;
+      if (toHook >= MIN_SHARE || toCreator >= MIN_SHARE || toHolders >= MIN_SHARE) due.push(c);
+    });
+  }
+
+  let paid = 0;
+  let all = true;
+  for (const group of batches(due, HOOK_PAID)) {
+    if (late()) {
+      all = false;
+      break;
+    }
+    try {
+      const hash = await send({ address: giwaChain.contracts.multicall3.address, abi: multicall3Abi, functionName: "aggregate3", args: [group.flatMap((c) => [claim(c), share(c)])] } as Call);
+      if (hash) tx.push(hash);
+      paid += group.length;
+    } catch (e) {
+      all = false;
+      errors.push(`hook coins ${group[0]!.token}…: ${message(e)}`);
+    }
+  }
+
+  // The hook's two shared pots, after the sweeps above have filled them.
+  const [toFlywheel, toPlatform] = (await pub.multicall({
+    allowFailure: false,
+    contracts: [
+      { address: hooks.hook, abi: hookAbi, functionName: "flywheelFees" },
+      { address: hooks.hook, abi: hookAbi, functionName: "protocolFees" },
+    ],
+  })) as [bigint, bigint];
+  for (const [amount, functionName] of [[toFlywheel, "sendFlywheel"], [toPlatform, "claimProtocolFees"]] as const) {
+    if (amount < MIN_SHARE) continue;
+    try {
+      const hash = await send({ address: hooks.hook, abi: hookAbi, functionName } as Call);
+      if (hash) tx.push(hash);
+    } catch (e) {
+      all = false;
+      errors.push(`hook ${functionName}: ${message(e)}`);
+    }
+  }
+  return { coins: coins.length, paid, toFlywheel: toFlywheel.toString(), toPlatform: toPlatform.toString(), tx, all };
+}
+
+/**
+ * Buys back and burns the hook coins whose burn money has built up, on the same terms as every other burn and in the
+ * same turn order, at most `room` of them. The hook does the buy itself, in its own pool, and pays no fee on it.
+ */
+async function hookBurns(run: Run, turns: Record<string, number>, room: number, errors: string[]): Promise<NonNullable<FlywheelReport["coinBurns"]>> {
+  const { pub } = run;
+  const hooks = deployment.hooks!;
+  const coins = await hookCoins(pub);
+  if (coins.length === 0) return [];
+  const waiting = (await pub.multicall({
+    allowFailure: false,
+    contracts: coins.map((c) => ({ address: hooks.hook, abi: hookAbi, functionName: "burnFees", args: [c.id] }) as const),
+  })) as bigint[];
+  const due = burnOrder(
+    coins.map((c, i) => ({ ...c, coin: c.token, pending: waiting[i]! })).filter((c) => c.pending >= MIN_BURN),
+    turns,
+  );
+  if (due.length === 0) return [];
+
+  const state = async (c: HookCoin) => {
+    const [slot0, liquidity] = await pub.multicall({
+      allowFailure: false,
+      contracts: [
+        { address: hooks.launcher, abi: hookLauncherAbi, functionName: "slot0Of", args: [c.token] },
+        { address: hooks.launcher, abi: hookLauncherAbi, functionName: "liquidityOf", args: [c.token] },
+      ],
+    });
+    return [slot0[0], liquidity] as const;
+  };
+  // As in `markets`: the prices are read before the logs, so a swap that slips in between is in the logs.
+  const states = await Promise.all(due.map(state));
+  const { number: to } = await pub.getBlock();
+  const from = to > LOG_SPAN ? to - LOG_SPAN : 0n;
+  const logs = await pub.getLogs({ address: hooks.poolManager, event: v4SwapEvent, args: { id: due.map((c) => c.id) }, fromBlock: from + 1n, toBlock: to, strict: true });
+
+  const done: NonNullable<FlywheelReport["coinBurns"]> = [];
+  let burns = 0;
+  for (const [i, c] of due.entries()) {
+    if (burns >= room || run.late()) {
+      done.push({ coin: c.token, skipped: "this run is full, so its turn comes on the next" });
+      continue;
+    }
+    try {
+      const [now, locked] = states[i]!;
+      const swaps = logs
+        .filter((l) => l.args.id === c.id)
+        // Turned round to read like a v3 pool's log: there, what the pool paid out is negative.
+        .map((l) => ({ block: l.blockNumber, index: l.logIndex, amount0: -l.args.amount0, amount1: -l.args.amount1, sqrtPriceX96: l.args.sqrtPriceX96, liquidity: l.args.liquidity }));
+      const average = averageCoinsPerEth(swaps, { from, to, now, wethIs0: c.wethIs0, locked });
+      const market: Market = { coin: c.token, pool: c.token, fee: 0, wethIs0: c.wethIs0, locked, average, state: () => state(c) };
+      const bought = await buyAndBurn(run, market, c.pending, (amountIn, minOut) => ({ address: hooks.hook, abi: hookAbi, functionName: "buybackAndBurn", args: [c.key, amountIn, minOut] }) as Call);
+      if (!("skipped" in bought)) burns++;
+      done.push({ coin: c.token, ...bought });
+    } catch (e) {
+      errors.push(`burn ${c.token}: ${message(e)}`);
     }
   }
   return done;

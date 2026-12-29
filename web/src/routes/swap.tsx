@@ -8,6 +8,9 @@ import { SUPPLY, coinStats, useEthUsd, useSwaps } from "@/lib/chimi/live";
 import { estimatedOut, feeLabel, short, wethPerToken, type Coin } from "@/lib/chimi/market";
 import { priceAtPress, usePoolPrice, useQuote } from "@/lib/chimi/quote";
 import { minimumOut } from "@/lib/chimi/quote-rules";
+import { hookGuard, useAntiSnipe } from "@/lib/chimi/anti-snipe";
+import { afterCut } from "@/lib/chimi/launch-rules";
+import { AntiSnipeNotice } from "@/components/chimi/anti-snipe";
 import { useRecentCoins } from "@/lib/chimi/recent-coins";
 import { GAS_RESERVE, PERCENTS, popularCoins, shareOf } from "@/lib/chimi/swap-rules";
 import { useTokenImages } from "@/lib/chimi/token-image";
@@ -110,10 +113,17 @@ function SwapPage() {
   const answer = useQuote(deployment, tradable ? coin : undefined, side, badAmount ? 0n : parsed, reload);
   const quote = answer.out ?? (coin && !badAmount && !answer.failed ? estimatedOut(parsed, price, payEth, coin.fee ?? POOL_FEE) : 0n);
   const minOut = minimumOut(quote, slippageBps);
+  // While a coin's anti-snipe runs a buy keeps only part of what the pool sends, as on the coin page: what is shown
+  // is cut, the swap's own minimum is not.
+  // A hook coin's quote already has its early-buy fee in, so nothing is cut from what it shows (see the coin page).
+  const guard = useAntiSnipe(coin?.token, !tradable, hookGuard(deployment, coin));
+  const cutBps = payEth && guard?.on && !guard.hook ? guard.cutBps : 0;
+  const earlyFeeBps = payEth && guard?.on && guard.hook ? guard.cutBps : 0;
+  const receive = afterCut(quote, cutBps);
   const priceEth = Number(price) / 1e18;
   const usdOf = (wei: bigint, isEth: boolean) => (ethUsd && wei > 0n ? compactUsd((Number(wei) / 1e18) * (isEth ? 1 : priceEth) * ethUsd) : undefined);
   const payUsd = !badAmount ? usdOf(parsed, payEth) : undefined;
-  const recvUsd = usdOf(quote, !payEth);
+  const recvUsd = usdOf(receive, !payEth);
   const lacking = !!account && payBal !== undefined && parsed > payBal;
 
   function pick(next: Coin, { buy = false, scroll = false } = {}) {
@@ -154,7 +164,7 @@ function SwapPage() {
       const now = await priceAtPress({ deployment, coin, side, amountIn: parsed, slippageBps, live: answer });
       setNote(payEth ? "Confirm in your wallet." : "Approve, then confirm the sale in your wallet.");
       // What the trade brings in, about (the quote), for the number that floats up when it lands.
-      const got = payEth ? `+${compactCount(Number(now.out) / 1e18)} ${coin.symbol}` : `+${ethText(Number(now.out) / 1e18)} ETH`;
+      const got = payEth ? `+${compactCount(Number(afterCut(now.out, cutBps)) / 1e18)} ${coin.symbol}` : `+${ethText(Number(now.out) / 1e18)} ETH`;
       const hash = await trade(coin, side, amount.trim(), now.minOut);
       markDone(side, got);
       setKind("good");
@@ -288,7 +298,7 @@ function SwapPage() {
               <div className="swap-leg swap-leg-out">
                 <span className="text-[14px] text-muted">You receive</span>
                 <div className="mt-3 flex items-center gap-3">
-                  <span aria-busy={answer.loading || undefined} className={`swap-amount num min-w-0 flex-1 truncate transition-opacity duration-150 ${quote === 0n ? "text-faint" : ""} ${answer.loading ? "opacity-50" : ""}`}>{quote === 0n ? "0" : amountText(quote, 6)}</span>
+                  <span aria-busy={answer.loading || undefined} className={`swap-amount num min-w-0 flex-1 truncate transition-opacity duration-150 ${quote === 0n ? "text-faint" : ""} ${answer.loading ? "opacity-50" : ""}`}>{quote === 0n ? "0" : amountText(receive, 6)}</span>
                   <Chip eth={!payEth} {...coinSide} />
                 </div>
                 <p className="num mt-1 h-[18px] text-[13px] text-muted">{recvUsd ?? ""}</p>
@@ -308,6 +318,8 @@ function SwapPage() {
                 </a>
               </div>
             ) : null}
+
+            {coin && payEth ? <AntiSnipeNotice guard={guard} symbol={coin.symbol} /> : null}
 
             <div className="relative mt-3">
               <button type="button" disabled={busy || (!!coin && (!tradable || lacking))} onClick={() => void submit()} className={`btn btn-xl w-full ${done ? "btn-done" : ready || (!!coin && !account) ? "btn-primary" : "btn-secondary"}`}>
@@ -330,7 +342,8 @@ function SwapPage() {
             {coin && quote > 0n ? (
               <dl className="trade-arrive mt-3 space-y-2.5 px-2 text-[13px]">
                 <Row label="Rate" value={`1 ${coin.symbol} = ${priceEth > 0 ? ethText(priceEth) : "0"} ETH`} />
-                <Row label={answer.exact ? "Minimum received" : "Minimum received, about"} value={`${amountText(minOut, 6)} ${payEth ? coin.symbol : "ETH"}`} />
+                <Row label={answer.exact ? "Minimum received" : "Minimum received, about"} value={`${amountText(afterCut(minOut, cutBps), 6)} ${payEth ? coin.symbol : "ETH"}`} />
+                {earlyFeeBps > 0 ? <Row label="Early-buy fee, to holders" value={`${amountText((parsed * BigInt(earlyFeeBps)) / 10_000n, 6)} ETH`} /> : null}
                 <Row label="Route" value={`Chimi pool · ${feeLabel(coin.fee ?? POOL_FEE)} fee`} />
               </dl>
             ) : null}

@@ -10,6 +10,9 @@
  *  - coins launched with "Rewards to holders" too (ChimiPadV4): that box takes another 10% from the creator and shares
  *    it among the coin's holders in ETH: 60/10/10/5/15 with both boxes, 70% creator, 10% holders, 5% CHIMI burn and 15%
  *    platform with holders alone.
+ *  - coins launched since the creator picks the holders' share (ChimiPadV5): the platform's 15% and the CHIMI burn's
+ *    5% as ever, 10% for the coin's own burn if ticked, and of the rest (70%, or 80% without the burn) whatever
+ *    whole percent the creator gave the coin's holders; the creator keeps what is left, down to nothing.
  * The coin side of every fee is burned in the locker.
  */
 
@@ -44,6 +47,25 @@ export const BURNS_AND_REWARDS: Shares = { creatorBps: 6_000, platformBps: 1_500
 export const choiceShares = (burnOwnCoin: boolean, holderRewards: boolean): Shares =>
   holderRewards ? (burnOwnCoin ? BURNS_AND_REWARDS : REWARDS_HOLDERS) : burnOwnCoin ? BURNS_ITSELF : PLAIN;
 
+/** The platform's share and the CHIMI burn: the same on every launch since the fee choice. */
+export const PLATFORM_BPS = 1_500;
+export const CHIMI_BURN_BPS = 500;
+/** The coin's own burn, where the creator ticks it. */
+export const OWN_BURN_BPS = 1_000;
+
+/** The most a creator can give the coin's holders: everything that would otherwise be the creator's. */
+export const maxHolderBps = (burnOwnCoin: boolean) => 10_000 - PLATFORM_BPS - CHIMI_BURN_BPS - (burnOwnCoin ? OWN_BURN_BPS : 0);
+
+/** A whole number of basis points within what the creator may give. */
+export const clampHolderBps = (bps: number, burnOwnCoin: boolean) => Math.min(maxHolderBps(burnOwnCoin), Math.max(0, Math.round(Number.isFinite(bps) ? bps : 0)));
+
+/** The split of a launch where the creator picks the holders' share (ChimiPadV5). */
+export function launchShares(burnOwnCoin: boolean, holderBps: number): Shares {
+  const coinHoldersBps = clampHolderBps(holderBps, burnOwnCoin);
+  const ownBurnBps = burnOwnCoin ? OWN_BURN_BPS : 0;
+  return { creatorBps: maxHolderBps(burnOwnCoin) - coinHoldersBps, platformBps: PLATFORM_BPS, ownBurnBps, chimiBurnBps: CHIMI_BURN_BPS, holdersBps: 0, coinHoldersBps };
+}
+
 /** What a coin's lock says, as read from its locker. */
 export type LockShares = {
   creatorBps: number;
@@ -65,7 +87,9 @@ export function splitFromLock(lock: LockShares, fee: number, sinks: { flywheel?:
   const staker = lock.stakerBps;
   const holdersBps = toFlywheel ? staker - Math.floor(staker / 2) : 0;
   const toRewards = !!sinks.rewards && same(lock.backingWallet, sinks.rewards.address);
-  const ownBurnBps = toRewards ? Math.floor((lock.backingBps * sinks.rewards!.burnBps) / 10_000) : lock.backingBps;
+  // The burn's part of the leg is kept to the nearest basis point of the leg (10 of 35 is 2,857), so the nearest
+  // basis point of the whole fee is the share the creator chose.
+  const ownBurnBps = toRewards ? Math.round((lock.backingBps * sinks.rewards!.burnBps) / 10_000) : lock.backingBps;
   return {
     fee,
     creatorBps: lock.creatorBps,

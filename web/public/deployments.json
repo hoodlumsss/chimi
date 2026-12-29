@@ -37,13 +37,13 @@
   },
   "hooks": {
     "poolManager": "0x3Ce022Fc5Cf890bE5f4599325FcF4f1CA1805d80",
-    "launcher": "0xFc5787538fa7897C19768B2f0bF2Ce720e0b0ED7",
-    "hook": "0x36e86fEBb721dD069AC01cf4287986A1EC242acC",
-    "router": "0x3C5A1e2e30044B59a417EbEd62882642a531626A",
-    "locker": "0x9e8002569f4647778582103a077d97F4dfDcF890",
-    "firstBuyLock": "0x2C28bEc025Ea026326a9180DC1d6b2Af6C1b8708",
-    "coinFactory": "0xB629E3770FDCb77af61fB10f86691fC9c471AfdA",
-    "block": 45180741
+    "launcher": "0x285a997CF637084fd955900Db06128f11ed4bABf",
+    "hook": "0x7A6Fa99DF0a5827ea182671c2AF0Aa82c727a2cc",
+    "router": "0x08534f390CE0d96F392B6199Ab3166ba1c6a278a",
+    "locker": "0x288c20240bf4Ba2DD632882a855062128687d8e5",
+    "firstBuyLock": "0xDc691397c1037DC20E4Ec60339F482edA6F570B3",
+    "coinFactory": "0xbB7123310f9ab573BEB5aBC4535Db801d58106b9",
+    "block": 45181599
   },
   "tips": {
     "address": "0x5C3bec28e876bC41a36f5fb2CEB4bf18703E0bAC",

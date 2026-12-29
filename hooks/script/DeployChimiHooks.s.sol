@@ -10,6 +10,7 @@ import {HookMiner} from "@uniswap/v4-periphery/src/utils/HookMiner.sol";
 import {ChimiLauncher} from "../src/ChimiLauncher.sol";
 import {ChimiHook} from "../src/ChimiHook.sol";
 import {ChimiRouter} from "../src/ChimiRouter.sol";
+import {ChimiLiquidity} from "../src/ChimiLiquidity.sol";
 import {ChimiTokenFactory} from "../src/ChimiTokenFactory.sol";
 import {ChimiCreate2} from "../src/ChimiCreate2.sol";
 import {IWETH} from "../src/interfaces/IWETH.sol";
@@ -24,7 +25,8 @@ interface ILaunchCount {
 }
 
 /// @notice Chimi's hook launches on GIWA Sepolia (chain 91342): a Uniswap v4 PoolManager of Chimi's own (GIWA has no
-///         official one), the launcher with its locker and first-buy lock, the coin factory, the router and the hook.
+///         official one), the launcher with its locker and first-buy lock, the coin factory, the router, the hook, and
+///         the liquidity contract people add their own liquidity through.
 ///         Adds "hooks" to web/public/deployments.json, which is what turns the new launches on in the site.
 ///         Nothing already live is touched: the first pad, its coins, its lockers, the burner and the holder rewards
 ///         stay as they are.
@@ -42,7 +44,7 @@ interface ILaunchCount {
 ///
 ///         Run again when deployments.json already has "hooks", it REPLACES that set: a hook can't be changed once it
 ///         is live and the launcher takes its hook only once, so a changed hook means a new launcher, locker,
-///         first-buy lock, coin factory, router and hook. The PoolManager already there is kept. It refuses if any coin
+///         first-buy lock, coin factory, router, hook and liquidity contract. The PoolManager already there is kept. It refuses if any coin
 ///         has launched on the set being replaced (those coins would be left without a site), and if the hook already
 ///         there takes the same calls as this one (nothing to replace).
 contract DeployChimiHooks is Script {
@@ -55,6 +57,7 @@ contract DeployChimiHooks is Script {
         ChimiTokenFactory factory;
         ChimiRouter router;
         ChimiHook hook;
+        ChimiLiquidity liquidity;
     }
 
     function run() external {
@@ -108,6 +111,7 @@ contract DeployChimiHooks is Script {
         console2.log("locker      ", address(o.launcher.locker()));
         console2.log("firstBuyLock", address(o.launcher.creatorLock()));
         console2.log("coinFactory ", address(o.factory));
+        console2.log("liquidity   ", address(o.liquidity));
         console2.log("block       ", block.number);
 
         string memory entry = string.concat(
@@ -119,6 +123,7 @@ contract DeployChimiHooks is Script {
             _line("locker", address(o.launcher.locker())),
             _line("firstBuyLock", address(o.launcher.creatorLock())),
             _line("coinFactory", address(o.factory)),
+            _line("liquidity", address(o.liquidity)),
             '    "block": ',
             vm.toString(block.number),
             "\n  },\n",
@@ -186,6 +191,9 @@ contract DeployChimiHooks is Script {
 
         o.launcher.setModules(o.hook, IChimiTokenFactory(address(o.factory)), IChimiRouter(address(o.router)));
         if (keeper != sender) o.hook.setKeeper(keeper);
+
+        // Not one of the launcher's modules: it only needs to know the launcher, to find a coin's pool.
+        o.liquidity = new ChimiLiquidity(IPoolManager(o.poolManager), IWETH(weth), IChimiLauncher(address(o.launcher)));
     }
 
     function _hookFlags() internal pure returns (uint160) {
@@ -217,6 +225,9 @@ contract DeployChimiHooks is Script {
         require(o.hook.keeper() == keeper, "hook keeper");
         require(o.hook.owner() == sender, "hook owner");
         require(o.hook.hookFeeBps() == 100 && o.hook.poolFee() == 10_000, "fees");
+        require(address(o.liquidity.launcher()) == address(o.launcher), "liquidity launcher");
+        require(address(o.liquidity.poolManager()) == o.poolManager, "liquidity pool manager");
+        require(address(o.liquidity.weth()) == weth, "liquidity wrapped ETH");
     }
 
     function _line(string memory key, address value) internal pure returns (string memory) {

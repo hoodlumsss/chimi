@@ -277,6 +277,25 @@ export const hookAbi = parseAbi([
 
 export const hookLockerAbi = parseAbi([POOL_KEY, "function collectFees(PoolKey key) returns (uint256 quoteCollected, uint256 tokensBurned)"]);
 
+/**
+ * Liquidity of your own on a hook coin's pool (../hooks ChimiLiquidity): what the Liquidity pages add, remove and
+ * collect through. A position is a wallet, a coin and two ticks; there is no position id.
+ */
+export const hookLiquidityAbi = parseAbi([
+  "struct Position { address owner; address token; int24 tickLower; int24 tickUpper; uint128 liquidity; uint256 eth; uint256 tokens; uint256 ethFees; uint256 tokenFees; }",
+  "function add(address token, int24 tickLower, int24 tickUpper, uint256 ethDesired, uint256 tokensDesired, uint256 ethMin, uint256 tokensMin, uint256 deadline) payable returns (uint128 liquidity, uint256 eth, uint256 tokens)",
+  "function remove(address token, int24 tickLower, int24 tickUpper, uint128 liquidity, uint256 ethMin, uint256 tokensMin, bool asEth, uint256 deadline) returns (uint256 eth, uint256 tokens)",
+  "function collect(address token, int24 tickLower, int24 tickUpper, bool asEth) returns (uint256 ethFees, uint256 tokenFees)",
+  "function positionsOf(address owner) view returns (Position[] list)",
+  "function addedTo(address token, uint256 offset, uint256 count) view returns (uint256 eth, uint256 tokens, uint256 positions)",
+  "error Expired()",
+  "error BadValue()",
+  "error NothingToAdd()",
+  "error NoPosition()",
+  "error PriceMoved()",
+  "error NativeTransferFailed()",
+]);
+
 /** The fee tier a v4 pool with a hook-set fee carries in its key. */
 export const HOOK_POOL_FEE_FLAG = 0x800000;
 /** A hook coin's pool spacing (the launcher's constant). */
@@ -341,8 +360,10 @@ export type Deployment = {
    * Hook launches (../hooks): Uniswap v4 with Chimi's own hook, where the fees and anti-snipe live. Its presence means
    * new coins launch there (`launcher.create`) and trade through `router`; coins from before stay on their DEX.
    * `poolManager` is Chimi's own copy of Uniswap v4's, and holds every hook coin's liquidity.
+   * `liquidity` is the contract the Liquidity pages work through on a hook coin's pool; absent until it's deployed,
+   * and until then those pages leave hook coins out.
    */
-  hooks?: { poolManager: Address; launcher: Address; hook: Address; router: Address; locker: Address; firstBuyLock: Address; coinFactory: Address; block: number };
+  hooks?: { poolManager: Address; launcher: Address; hook: Address; router: Address; locker: Address; firstBuyLock: Address; coinFactory: Address; liquidity?: Address; block: number };
 };
 
 /** A hook coin's v4 pool key, as the launcher made it: wrapped ETH and the coin in address order, the fee set by the hook. */
@@ -359,6 +380,8 @@ export function hookPoolKey(d: Deployment, coin: { token: Address; tokenIs0: boo
 
 /** What a trade on a hook coin costs, in hundredths of a bip: the hook's 1% and the pool's 1%. */
 export const HOOK_COIN_FEE = 20_000;
+/** The pool's own 1% of that: the part liquidity in the pool earns. The hook's 1% goes to the coin's fee split. */
+export const HOOK_LP_FEE = 10_000;
 
 /** The hook launches in the deployment this build shipped with, for code that runs before the page has fetched its own. */
 export const BUNDLED_HOOKS = (bundledDeployment as unknown as Deployment).hooks;

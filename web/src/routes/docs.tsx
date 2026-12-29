@@ -653,10 +653,18 @@ function Docs() {
               from at any time.
             </P>
             {hooked ? (
-              <P>
-                The Pools page lists the coins in Uniswap v3 pools. A coin launched through Chimi's hook sits in a Uniswap v4 pool: that pool takes outside
-                liquidity too, and pays it the pool's half of the fee, but the Pools page can't add to it yet.
-              </P>
+              deployment.hooks?.liquidity ? (
+                <P>
+                  A coin launched through Chimi's hook sits in a Uniswap v4 pool, and the Pools page works on it the same way. Liquidity there earns the
+                  pool's 1% of each trade; the hook's 1% goes to the coin's fee split. A position is your wallet and its price band, not a token you can
+                  send: adding to a band you already have liquidity in grows that position, and pays out the fees it had earned.
+                </P>
+              ) : (
+                <P>
+                  The Pools page lists the coins in Uniswap v3 pools. A coin launched through Chimi's hook sits in a Uniswap v4 pool: that pool takes
+                  outside liquidity too, and pays it the pool's half of the fee, but the Pools page can't add to it yet.
+                </P>
+              )
             ) : null}
             <P>
               ETH goes in with the deposit itself, so only the coin needs an approval, and only for the amount you add. If the price moves past the slippage you

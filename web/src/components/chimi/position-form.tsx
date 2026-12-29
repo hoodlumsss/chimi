@@ -10,14 +10,17 @@ import {
   type WalletClient,
 } from "viem";
 import {
+  HOOK_LP_FEE,
+  HOOK_TICK_SPACING,
   dexOf,
   erc20Abi,
   giwaChain,
+  hookLiquidityAbi,
   positionManagerAbi,
   type Deployment,
 } from "@/lib/chimi/chain";
 import { publicClient } from "@/lib/chimi/client";
-import { feeLabel, fmt, short, type Coin, type PoolSwap } from "@/lib/chimi/market";
+import { feeLabel, fmt, isHookCoin, short, type Coin, type PoolSwap } from "@/lib/chimi/market";
 import { poolPriceNow } from "@/lib/chimi/quote";
 import { useTokenProfile } from "@/lib/chimi/token-image";
 import { NotConfirmed, approveExactly, landed } from "@/lib/chimi/tx";
@@ -55,6 +58,7 @@ const SLIPPAGE = [100, 200, 500];
 const GAS_RESERVE = 50_000_000_000_000n;
 
 type Held = {
+  /** The position manager's id for it. A position in a hook coin's pool has none: it is its coin and its band, and this is just its place in the list. */
   id: bigint;
   liquidity: bigint;
   tickLower: number;
@@ -181,11 +185,15 @@ export function PositionDesk({
   onBack?: () => void;
 }) {
   const { ensureChain } = useChimi();
-  // The coin's own DEX: its position manager, its pool's fee and price step.
+  // The coin's own DEX: its position manager, its pool's fee and price step. A hook coin's pool is a Uniswap v4 one
+  // with no position manager: Chimi's liquidity contract stands in its place (`hookLiq`), one call per action.
   const dex = dexOf(deployment, coin);
-  const npm = dex.positionManager;
-  const spacing = dex.tickSpacing;
-  const fee = coin.fee ?? dex.fee;
+  const hookLiq = isHookCoin(coin) ? deployment.hooks?.liquidity : undefined;
+  const npm = hookLiq ?? dex.positionManager;
+  const spacing = hookLiq ? HOOK_TICK_SPACING : dex.tickSpacing;
+  const fee = hookLiq ? HOOK_LP_FEE : (coin.fee ?? dex.fee);
+  // What tells one held position from another: its id, or in a hook coin's pool (no ids) its band.
+  const heldKey = (position: Held) => (hookLiq ? `${position.tickLower}:${position.tickUpper}` : position.id.toString());
   const [positions, setPositions] = useState<Held[]>([]);
   const [selectedId, setSelectedId] = useState<string>();
   const [reload, setReload] = useState(0);
@@ -217,7 +225,7 @@ export function PositionDesk({
   const chartRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<"min" | "max" | null>(null);
 
-  const selected = positions.find((position) => position.id.toString() === selectedId) ?? positions[0];
+  const selected = positions.find((position) => heldKey(position) === selectedId) ?? positions[0];
   const createRange: TickRange = rangeMode === "full" ? fullRange(spacing) : ticks;
 
   const createSide = depositSide(coin.sqrtPriceX96, createRange, coin.tokenIs0);
@@ -232,13 +240,21 @@ export function PositionDesk({
     }
     let cancel = false;
     void (async () => {
-      const count = await publicClient.readContract({
-        address: npm,
-        abi: positionManagerAbi,
-        functionName: "balanceOf",
-        args: [account],
-      });
       const next: Held[] = [];
+      if (hookLiq) {
+        const list = await publicClient.readContract({ address: hookLiq, abi: hookLiquidityAbi, functionName: "positionsOf", args: [account] });
+        list.forEach((pos, i) => {
+          if (pos.token.toLowerCase() === coin.token.toLowerCase()) next.push({ id: BigInt(i), liquidity: pos.liquidity, tickLower: pos.tickLower, tickUpper: pos.tickUpper });
+        });
+      }
+      const count = hookLiq
+        ? 0n
+        : await publicClient.readContract({
+            address: npm,
+            abi: positionManagerAbi,
+            functionName: "balanceOf",
+            args: [account],
+          });
       for (let i = 0n; i < count; i++) {
         const id = await publicClient.readContract({
           address: npm,
@@ -259,7 +275,7 @@ export function PositionDesk({
       }
       if (cancel) return;
       setPositions(next);
-      setSelectedId((current) => (next.some((position) => position.id.toString() === current) ? current : next[0]?.id.toString()));
+      setSelectedId((current) => (next.some((position) => heldKey(position) === current) ? current : next[0] && heldKey(next[0])));
     })().catch(() => undefined);
     return () => {
       cancel = true;
@@ -411,6 +427,24 @@ export function PositionDesk({
     }
     setNote(position ? "Increasing this position." : "Creating a position.");
     const deadline = BigInt(Math.floor(Date.now() / 1000) + 1200);
+    if (hookLiq) {
+      // One call adds to the wallet's position in this band, or makes it. The ETH sent that the deposit doesn't take
+      // comes straight back, and so do the fees a position already there has earned.
+      const [ethMin, tokensMin] = wethIs0 ? [minimums.amount0Min, minimums.amount1Min] : [minimums.amount1Min, minimums.amount0Min];
+      const hash = await wallet.writeContract({
+        account,
+        chain: giwaChain,
+        address: hookLiq,
+        abi: hookLiquidityAbi,
+        functionName: "add",
+        args: [coin.token, range.tickLower, range.tickUpper, eth, tokens, ethMin, tokensMin, deadline],
+        value: asEth ? eth : 0n,
+      });
+      await landed(hash, `${position ? "Adding liquidity" : "Creating the position"} failed on-chain, so nothing was added. If the price moved past your slippage, try again.`);
+      setNote(position ? "Liquidity added. What wasn’t used is back in your wallet." : "Position created. What wasn’t used is back in your wallet.");
+      toast(position ? { kind: "good", title: "Liquidity added" } : { kind: "good", title: "Position created", body: `Your ${coin.symbol}/ETH position is earning fees.` });
+      return;
+    }
     const amounts = { amount0Desired: amount0, amount1Desired: amount1, ...minimums, deadline };
     const call = position
       ? encodeFunctionData({ abi: positionManagerAbi, functionName: "increaseLiquidity", args: [{ tokenId: position.id, ...amounts }] })
@@ -508,6 +542,22 @@ export function PositionDesk({
       await ensureChain();
       const wallet = clientFor(account);
       const deadline = BigInt(Math.floor(Date.now() / 1000) + 1200);
+      if (hookLiq) {
+        // Its fees come out with it, and taking all of it closes the position. No minimums, as below.
+        const hash = await wallet.writeContract({
+          account,
+          chain: giwaChain,
+          address: hookLiq,
+          abi: hookLiquidityAbi,
+          functionName: "remove",
+          args: [coin.token, selected.tickLower, selected.tickUpper, liquidity, 0n, 0n, receiveEth, deadline],
+        });
+        await landed(hash, "Removing liquidity failed on-chain, so nothing changed. Try again.");
+        setNote(pct === 100 ? "Position closed. Tokens are in your wallet." : `${pct}% removed. Tokens are in your wallet.`);
+        setReload((n) => n + 1);
+        onChanged();
+        return;
+      }
       const calls: `0x${string}`[] = [
         encodeFunctionData({
           abi: positionManagerAbi,
@@ -579,14 +629,23 @@ export function PositionDesk({
       setNote("Collecting fees.");
       await ensureChain();
       const wallet = clientFor(account);
-      const hash = await wallet.writeContract({
-        account,
-        chain: giwaChain,
-        address: npm,
-        abi: positionManagerAbi,
-        functionName: "multicall",
-        args: [collectCalls(selected.id, receiveEth)],
-      });
+      const hash = hookLiq
+        ? await wallet.writeContract({
+            account,
+            chain: giwaChain,
+            address: hookLiq,
+            abi: hookLiquidityAbi,
+            functionName: "collect",
+            args: [coin.token, selected.tickLower, selected.tickUpper, receiveEth],
+          })
+        : await wallet.writeContract({
+            account,
+            chain: giwaChain,
+            address: npm,
+            abi: positionManagerAbi,
+            functionName: "multicall",
+            args: [collectCalls(selected.id, receiveEth)],
+          });
       await landed(hash, "Collecting fees failed on-chain, so nothing changed. Try again.");
       setNote("Fees collected.");
       toast({ kind: "good", title: "Fees collected" });
@@ -731,7 +790,7 @@ export function PositionDesk({
               <PairMark symbol={coin.symbol} image={image} size={44} />
               <div>
                 <div className="text-xl font-semibold tracking-[-0.02em]">{coin.symbol} / ETH</div>
-                <span className="chip mt-1.5 h-6">v3 · {feeLabel(fee)}</span>
+                <span className="chip mt-1.5 h-6">{hookLiq ? "v4 hook" : "v3"} · {feeLabel(fee)}</span>
               </div>
             </div>
             <p className="mt-5 text-[13px] text-muted">Current price</p>
@@ -756,7 +815,30 @@ export function PositionDesk({
                   {heldInRange ? "In range" : "Out of range"}
                 </span>
               </div>
-              <p className="mt-1 text-[13px] text-muted">{rangeLabel(increaseRange, coin.tokenIs0, coin.symbol, spacing)} · #{selected.id.toString()}</p>
+              <p className="mt-1 text-[13px] text-muted">{rangeLabel(increaseRange, coin.tokenIs0, coin.symbol, spacing)}{hookLiq ? "" : ` · #${selected.id.toString()}`}</p>
+              {positions.length > 1 ? (
+                <div className="mt-3 flex flex-wrap gap-1.5" role="group" aria-label="Your positions in this pool">
+                  {positions.map((position) => {
+                    const on = heldKey(position) === heldKey(selected);
+                    return (
+                      <button
+                        key={heldKey(position)}
+                        type="button"
+                        aria-pressed={on}
+                        disabled={busy}
+                        onClick={() => {
+                          setSelectedId(heldKey(position));
+                          clearForm("increase");
+                          setNote("");
+                        }}
+                        className={`chip h-7 transition-colors ${on ? "border-gold/60 bg-gold/10 text-fg" : "hover:text-fg"}`}
+                      >
+                        {rangeLabel(position, coin.tokenIs0, coin.symbol, spacing)}
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : null}
               {selected.liquidity > 0n ? (
                 <>
                   <div className="mt-4 flex items-center justify-between gap-3 text-sm">

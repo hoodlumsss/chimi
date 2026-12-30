@@ -26,7 +26,8 @@ import { GIWA_SEPOLIA } from "../src/lib/chimi/network-rules.ts";
 const U = 10n ** 6n;
 /** Junior's real price on 2026-12-27. */
 const PRICE = 1_036_418_240_249_514_113n;
-const LIMITS: Limits = { min: 10n * U, max: 0n, seniorRoom: 1_000n * U, taking: true, paused: false };
+/** Mulle's minimum request since 2026-12-29 (10 before). The page reads it from the vault. */
+const LIMITS: Limits = { min: 25n * U, max: 0n, seniorRoom: 1_000n * U, taking: true, paused: false };
 const ask = { decimals: 6, symbol: "USDC", limits: LIMITS };
 
 test("amounts are read in the asset's own decimals", () => {
@@ -58,7 +59,7 @@ test("shares and their worth follow the price", () => {
 
 test("a withdrawal's shares are worth at least what was typed, so Mulle's minimum can't miss by one unit", () => {
   const held = 500n * U;
-  for (const typed of [10n * U, 10n * U + 1n, 33_333_333n, 499n * U]) {
+  for (const typed of [25n * U, 25n * U + 1n, 33_333_333n, 499n * U]) {
     const shares = sharesToRedeem(typed, PRICE, held);
     assert.ok(valueOf(shares, PRICE) >= typed, String(typed));
     assert.ok(valueOf(shares - 1n, PRICE) < typed, String(typed));
@@ -72,14 +73,15 @@ test("what stops a deposit", () => {
   const d = (text: string, more = {}) => depositProblem({ ...ask, text, balance: 5_000n * U, tranche: "senior", ...more });
   assert.equal(d(""), "Enter an amount");
   assert.equal(d("0"), "Enter an amount above 0");
-  assert.equal(d("9.99"), "At least 10 USDC");
-  assert.equal(d("10"), null);
+  assert.equal(d("10"), "At least 25 USDC");
+  assert.equal(d("24.99"), "At least 25 USDC");
+  assert.equal(d("25"), null);
   assert.equal(d("6000"), "Not enough USDC");
   assert.equal(d("1001"), "Senior has room for 1,000 USDC");
   assert.equal(d("1001", { tranche: "junior" }), null);
-  assert.equal(d("20", { limits: { ...LIMITS, seniorRoom: 5n * U } }), "Senior is full for now");
+  assert.equal(d("30", { limits: { ...LIMITS, seniorRoom: 5n * U } }), "Senior is full for now");
   assert.equal(d("200", { limits: { ...LIMITS, max: 100n * U } }), "At most 100 USDC");
-  assert.equal(d("10", { limits: { ...LIMITS, taking: false } }), "Deposits are paused");
+  assert.equal(d("25", { limits: { ...LIMITS, taking: false } }), "Deposits are paused");
 });
 
 test("what stops a withdrawal", () => {
@@ -87,16 +89,16 @@ test("what stops a withdrawal", () => {
   const w = (text: string, more = {}) => withdrawProblem({ ...ask, text, held, price: PRICE, ...more });
   assert.equal(w("", { held: 0n }), "Nothing to withdraw");
   assert.equal(w(""), "Enter an amount");
-  assert.equal(w("10"), null);
-  assert.equal(w("5"), "At least 10 USDC, or all of it");
+  assert.equal(w("25"), null);
+  assert.equal(w("10"), "At least 25 USDC, or all of it");
   assert.equal(w("60"), "You have 51.82 USDC here");
   assert.equal(w(unitsInput(valueOf(held, PRICE), 6)), null);
   // Under the minimum is allowed when it empties the position.
   const crumbs = 3n * U;
   assert.equal(w(unitsInput(valueOf(crumbs, PRICE), 6), { held: crumbs }), null);
-  assert.equal(w("10", { limits: { ...LIMITS, paused: true } }), "Withdrawals are paused");
+  assert.equal(w("25", { limits: { ...LIMITS, paused: true } }), "Withdrawals are paused");
   // A loss stops deposits, not the way out.
-  assert.equal(w("10", { limits: { ...LIMITS, taking: false } }), null);
+  assert.equal(w("25", { limits: { ...LIMITS, taking: false } }), null);
 });
 
 test("fees and growth", () => {
@@ -117,10 +119,10 @@ test("a place in the vault: empty, waiting or ready", () => {
 });
 
 test("the faucet gives once a day, never more than it holds, and never nothing", () => {
-  const f = { max: 1_000n * U, stock: 5_000_000n * U, last: 0n, cooldown: 86_400n, now: 1_798_431_800 };
-  assert.deepEqual(faucetFor(f), { amount: 1_000n * U, wait: 0 });
-  assert.deepEqual(faucetFor({ ...f, last: 1_798_431_741n }), { amount: 1_000n * U, wait: 86_341 });
-  assert.deepEqual(faucetFor({ ...f, last: 1_798_345_400n }), { amount: 1_000n * U, wait: 0 });
+  const f = { max: 50n * U, stock: 5_000_000n * U, last: 0n, cooldown: 86_400n, now: 1_798_431_800 };
+  assert.deepEqual(faucetFor(f), { amount: 50n * U, wait: 0 });
+  assert.deepEqual(faucetFor({ ...f, last: 1_798_431_741n }), { amount: 50n * U, wait: 86_341 });
+  assert.deepEqual(faucetFor({ ...f, last: 1_798_345_400n }), { amount: 50n * U, wait: 0 });
   assert.deepEqual(faucetFor({ ...f, stock: 40n * U }), { amount: 40n * U, wait: 0 });
   assert.equal(faucetFor({ ...f, stock: 0n }), undefined);
   assert.equal(faucetFor({ ...f, max: 0n }), undefined);

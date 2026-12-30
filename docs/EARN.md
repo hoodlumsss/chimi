@@ -21,7 +21,9 @@ Before any deposit, withdrawal or claim, the page asks the token which vault it 
 
 ## Test USDC
 
-The vault takes one test USDC, listed as `asset` in the same place. Other test USDC tokens don't work with it. Mulle's faucet (`asset.faucet`) gives a wallet up to 1,000 of it once every 24 hours, and the page offers that to a wallet with less than 1,000. Leave `faucet` out on mainnet.
+The vault takes one test USDC, listed as `asset` in the same place. Other test USDC tokens don't work with it. Mulle's faucet (`asset.faucet`) gives a wallet a set amount of it once every 24 hours, and the page offers that to a wallet holding less. Leave `faucet` out on mainnet.
+
+The faucet's amount and the vault's smallest request are Mulle's to set, and the page reads both from Mulle's contracts each time it loads, so a change needs no new build. On 2026-12-29 Mulle raised the smallest request from 10 to 25 USDC and cut the faucet from 1,000 to 50.
 
 ## How a deposit works
 
